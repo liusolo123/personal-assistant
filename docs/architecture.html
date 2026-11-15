@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>个人助理 · 飞书入口版 · 架构图</title>
+<style>
+  :root{
+    --bg:#faf9f6; --canvas:#fdfcf9; --ink:#1d1d1b; --body:#3c3a35; --muted:#6f6a60;
+    --line:#d9d3c7; --line-strong:#c3bcae;
+    --blue:#2f5d8a; --blue-bg:#f1f5f9; --blue-line:#cbd9e6;
+    --green:#3f6b4f; --green-bg:#f1f6f1; --green-line:#c9dbc9;
+    --amber:#856326; --amber-bg:#f8f4ea; --amber-line:#e2d7bd;
+    --violet:#5b4a7a; --violet-bg:#f4f1f8; --violet-line:#d8cfe6;
+    --edge:#8b857a;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.65 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  }
+  main{max-width:1360px;margin:0 auto;padding:52px 40px 80px}
+
+  header .kicker{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin:0}
+  h1{font-size:32px;line-height:1.2;letter-spacing:-.025em;margin:10px 0 12px;font-weight:680}
+  .lede{margin:0;max-width:760px;color:var(--body);font-size:15px}
+  .lede strong{font-weight:620;color:var(--ink)}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:20px 0 0;padding:0}
+  .meta li{border:1px solid var(--line);background:#fffdf9;border-radius:999px;padding:3px 11px;font-size:12px;color:var(--muted)}
+  .meta li b{color:var(--ink);font-weight:600}
+
+  .legend{display:flex;flex-wrap:wrap;align-items:center;gap:26px;margin:34px 0 14px;font-size:12px;color:var(--muted)}
+  .legend .key{display:flex;align-items:center;gap:8px}
+  .legend .sw{width:26px;border-top:2px solid var(--edge)}
+  .legend .sw.dash{border-top-style:dashed}
+  .legend .chip{width:10px;height:10px;border-radius:3px;border:1px solid}
+  .legend .chip.b{background:var(--blue-bg);border-color:var(--blue-line)}
+  .legend .chip.g{background:var(--green-bg);border-color:var(--green-line)}
+  .legend .chip.a{background:var(--amber-bg);border-color:var(--amber-line)}
+  .legend .chip.v{background:var(--violet-bg);border-color:var(--violet-line)}
+
+  .canvas-wrap{overflow:hidden;border:1px solid var(--line);border-radius:16px;background:var(--canvas)}
+  .canvas{
+    position:relative;width:1280px;height:1000px;margin:0 auto;transform-origin:top left;
+    background-image:radial-gradient(#eee9df 1px,transparent 1px);
+    background-size:24px 24px;
+  }
+
+  .edges{position:absolute;inset:0;width:1280px;height:1000px;pointer-events:none}
+  .edges path{fill:none;stroke:var(--edge);stroke-width:1.6;stroke-linecap:round}
+  .edges path.dash{stroke-dasharray:5 4}
+  .edges text{
+    font:11.5px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+    fill:#5f5a51;stroke:var(--canvas);stroke-width:4;paint-order:stroke;stroke-linejoin:round;
+  }
+
+  .zone{position:absolute;border-radius:16px;border:1px solid}
+  .zone.gateway{background:rgba(241,245,249,.55);border-color:var(--blue-line)}
+  .zone.workers{background:rgba(241,246,241,.55);border-color:var(--green-line)}
+  .zone.exec{background:rgba(248,244,234,.55);border-color:var(--amber-line)}
+  .zone-label{position:absolute;top:16px;left:22px;font-size:12px;font-weight:650;letter-spacing:.02em;color:var(--body)}
+  .zone-note{position:absolute;right:22px;bottom:14px;font-size:10.5px;color:var(--muted)}
+
+  .node{
+    position:absolute;display:flex;flex-direction:column;gap:3px;
+    background:#fffefb;border:1px solid var(--line);border-radius:10px;
+    padding:11px 13px;overflow:hidden;
+  }
+  .node .head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:1px}
+  .node h2{margin:0;font-size:13px;line-height:1.4;font-weight:650;letter-spacing:.005em}
+  .node p{margin:0;font-size:11px;line-height:1.5;color:var(--body)}
+  .node .sub{font-size:10.5px;line-height:1.5;color:var(--muted)}
+  .node .tag{
+    flex:none;font-size:9.5px;line-height:1.5;letter-spacing:.03em;
+    border:1px solid currentColor;border-radius:999px;padding:0 7px;opacity:.75;
+  }
+  .node.ingress{background:var(--blue-bg);border-color:var(--blue-line)}
+  .node.ingress h2,.node.ingress .tag{color:var(--blue)}
+  .node.store{background:var(--amber-bg);border-color:var(--amber-line)}
+  .node.store h2,.node.store .tag{color:var(--amber)}
+  .node.ui{background:var(--violet-bg);border-color:var(--violet-line)}
+  .node.ui h2,.node.ui .tag{color:var(--violet)}
+  .node.core{background:#fffefb;border-color:var(--blue-line);border-left-width:3px;border-left-color:var(--blue)}
+  .node.core h2{color:var(--blue)}
+  .node.worker{background:#fffefb;border-color:var(--green-line);border-left-width:3px;border-left-color:var(--green)}
+  .node.worker h2{color:var(--green)}
+  .node.exec-box{background:#fffefb;border-color:var(--amber-line)}
+  .node.exec-box h2{font-size:12px;color:var(--amber)}
+  .node.machine{background:#fffefb;border-color:var(--green-line);border-left-width:3px;border-left-color:var(--green)}
+  .node.machine h2{color:var(--green)}
+  .node.machine.offline{background:#fbf6f4;border-color:#e3cfc9;border-left-color:#a8655a}
+  .node.machine.offline h2{color:#8a4b42}
+  .row-label{position:absolute;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+  .node .kv{font-size:10.5px;line-height:1.6;color:var(--body);display:flex;gap:6px}
+  .node .kv::before{content:"";flex:none;width:4px;height:4px;border-radius:50%;background:var(--line-strong);margin-top:7px}
+
+  .notes{margin-top:34px;display:grid;grid-template-columns:1.25fr 1fr;gap:28px}
+  .card{background:#fffdf9;border:1px solid var(--line);border-radius:14px;padding:22px 24px}
+  .card h3{margin:0 0 12px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:650}
+  .card h3:not(:first-child){margin-top:24px}
+  .card ol,.card ul{margin:0;padding-left:18px}
+  .card li{font-size:12.5px;line-height:1.75;color:var(--body);margin:0 0 2px}
+  .card li b{font-weight:620;color:var(--ink)}
+  .card li code{font:11px ui-monospace,"SF Mono",Menlo,monospace;background:#f2eee5;padding:1px 5px;border-radius:4px}
+  .defaults{margin-top:28px;display:grid;grid-template-columns:repeat(5,1fr);gap:14px}
+  .default{padding:14px 16px;border:1px dashed var(--line-strong);border-radius:12px;background:transparent}
+  .default .k{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
+  .default .v{font-size:12px;line-height:1.6;color:var(--body)}
+  .default .v code{font:11px ui-monospace,Menlo,monospace;background:#f2eee5;padding:1px 5px;border-radius:4px}
+
+  footer{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);font-size:11.5px;color:var(--muted)}
+
+  @media (max-width:900px){
+    main{padding:36px 20px 60px}
+    h1{font-size:26px}
+    .notes{grid-template-columns:1fr}
+    .defaults{grid-template-columns:1fr}
+  }
+  @media print{
+    body{background:#fff}
+    .canvas-wrap{overflow:visible;border:none}
+    .card{break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="kicker">Personal assistant / v1</p>
+    <h1>飞书入口版架构</h1>
+    <p class="lede">
+      飞书只负责把话送进来：<strong>零出站</strong>。所有回复、进度和提醒都在 PWA 里。
+      同一个助理可以有主线程和旁聊；目标和计划是文档，不是上下文。worker 是独立进程，只回传结构化报告。
+    </p>
+    <ul class="meta">
+      <li><b>单用户</b> · 自己的 open_id</li>
+      <li><b>同一助理</b> · 主线程 + 旁聊</li>
+      <li><b>worker</b> · pi --mode rpc</li>
+      <li><b>PWA</b> · 安装 + Web Push</li>
+      <li><b>部署</b> · 服务器 + 笔记本</li>
+      <li>2026-11-15</li>
+    </ul>
+  </header>
+
+  <div class="legend">
+    <span class="key"><span class="sw"></span>调用 / 派发</span>
+    <span class="key"><span class="sw dash"></span>事件 / 状态同步</span>
+    <span class="key"><span class="chip b"></span>入口</span>
+    <span class="key"><span class="chip g"></span>执行</span>
+    <span class="key"><span class="chip a"></span>存储</span>
+    <span class="key"><span class="chip v"></span>界面</span>
+  </div>
+
+  <div class="canvas-wrap">
+    <div class="canvas">
+      <svg class="edges" viewBox="0 0 1280 920" aria-hidden="true">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#8b857a"/>
+          </marker>
+        </defs>
+
+        <!-- 1 Feishu -> gateway -->
+        <path d="M190,160 V220" marker-end="url(#arrow)"/>
+
+        <!-- memory <-> assistant -->
+        <path d="M495,160 V268" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+
+        <!-- state <-> task table -->
+        <path d="M610,160 V268" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+
+        <!-- web <-> gateway -->
+        <path d="M1090,198 V220" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+
+        <!-- watchdog <-> state -->
+        <path d="M880,268 V160" class="dash" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+
+        <!-- dispatch bus -->
+        <path d="M260,418 V500"/>
+        <path d="M242,500 H1002"/>
+        <path d="M242,500 V590" marker-end="url(#arrow)"/>
+        <path d="M622,500 V590" marker-end="url(#arrow)"/>
+        <path d="M1002,500 V590" marker-end="url(#arrow)"/>
+
+        <!-- reports up -->
+        <path d="M302,596 V478" class="dash" marker-end="url(#arrow)"/>
+        <path d="M682,596 V478" class="dash" marker-end="url(#arrow)"/>
+        <path d="M1062,596 V478" class="dash" marker-end="url(#arrow)"/>
+
+        <!-- workers -> exec -->
+        <path d="M242,680 V764" marker-end="url(#arrow)"/>
+        <path d="M622,680 V764" marker-end="url(#arrow)"/>
+        <path d="M1002,680 V764" marker-end="url(#arrow)"/>
+
+        <text x="202" y="192">1 消息事件</text>
+        <text x="503" y="212">记忆 · 读写</text>
+        <text x="618" y="212">状态 · 订阅</text>
+        <text x="1098" y="208">5 推送 · 6 输入 · Push</text>
+        <text x="888" y="240">7 心跳</text>
+        <text x="640" y="492" text-anchor="middle">2 dispatch</text>
+        <text x="700" y="532" text-anchor="middle">4 报告 → 任务表</text>
+        <text x="640" y="736" text-anchor="middle">3 工具调用</text>
+      </svg>
+
+      <!-- top row -->
+      <div class="node ingress" style="left:40px;top:48px;width:300px;height:112px">
+        <div class="head"><h2>飞书 · 入口</h2><span class="tag">零出站</span></div>
+        <p>长连接收私聊与 @ 消息</p>
+        <div class="sub">单用户 open_id 白名单</div>
+        <div class="sub">event_id 去重</div>
+      </div>
+
+      <div class="node store" style="left:370px;top:48px;width:250px;height:112px">
+        <div class="head"><h2>pi-memory</h2><span class="tag">文件</span></div>
+        <p>MEMORY.md · SCRATCHPAD.md</p>
+        <div class="sub">daily/*.md · 语义检索可选</div>
+        <div class="sub">仅助理读写，worker 不加载</div>
+      </div>
+
+      <div class="node store" style="left:650px;top:48px;width:250px;height:112px">
+        <div class="head"><h2>SQLite 状态库</h2><span class="tag">本地</span></div>
+        <p>线程 · 目标 · 任务 · 机器</p>
+        <div class="sub">提醒 · 推送订阅 · 去重键</div>
+        <div class="sub">进程重启后可恢复</div>
+      </div>
+
+      <div class="node ui" style="left:940px;top:48px;width:300px;height:150px">
+        <div class="head"><h2>PWA · 可安装</h2><span class="tag">界面</span></div>
+        <p>聊天 · 图片/文件上传</p>
+        <div class="sub">主线程 · 旁聊 · 目标视图 · 确认</div>
+        <div class="sub">登录 Cookie · Web Push（HTTPS）</div>
+      </div>
+
+      <!-- gateway -->
+      <div class="zone gateway" style="left:40px;top:220px;width:1200px;height:250px">
+        <div class="zone-label">网关进程 · 常驻</div>
+        <div class="zone-note">不执行工具，只决策与汇总</div>
+
+        <div class="node core" style="left:32px;top:48px;width:450px;height:150px">
+          <div class="head"><h2>助理 · 主线程 + 旁聊</h2><span class="tag">同一身份</span></div>
+          <p>主线程调度；旁聊独立上下文</p>
+          <div class="sub">工具：dispatch · thread · goal · memory · read</div>
+          <div class="sub">只读限数据目录；共享记忆/目标/任务</div>
+          <div class="sub">旁聊共享记忆，按需 memory_read</div>
+        </div>
+
+        <div class="node" style="left:498px;top:48px;width:145px;height:110px">
+          <div class="head"><h2>任务表</h2></div>
+          <div class="kv">状态 · 归属</div>
+          <div class="kv">心跳 · 预算</div>
+          <div class="kv">中断 · 重跑</div>
+        </div>
+
+        <div class="node" style="left:659px;top:48px;width:145px;height:110px">
+          <div class="head"><h2>目标表</h2></div>
+          <div class="kv">计划 JSON · 日志</div>
+          <div class="kv">next_check</div>
+          <div class="kv">完成度</div>
+        </div>
+
+        <div class="node" style="left:820px;top:48px;width:155px;height:110px">
+          <div class="head"><h2>后台循环</h2></div>
+          <div class="kv">Watchdog 5 / 15 min</div>
+          <div class="kv">提醒 30 s tick</div>
+          <div class="kv">宕机后补发一次</div>
+        </div>
+
+        <div class="node" style="left:991px;top:48px;width:165px;height:110px">
+          <div class="head"><h2>确认队列</h2></div>
+          <div class="kv">git push · 删除 · 外发</div>
+          <div class="kv">在 PWA 里点确认</div>
+          <div class="kv">10 min 作废</div>
+        </div>
+      </div>
+
+      <!-- workers -->
+      <div class="zone workers" style="left:40px;top:540px;width:1200px;height:170px">
+        <div class="zone-label">worker 进程池 · pi --mode rpc</div>
+        <div class="zone-note">每个任务一个进程 · 只回传结构化报告</div>
+
+        <div class="node worker" style="left:32px;top:56px;width:340px;height:84px">
+          <div class="head"><h2>worker A</h2><span class="tag">修复</span></div>
+          <p>读写 + bash · 独立 cwd</p>
+          <div class="sub">报告：status / summary / artifacts</div>
+        </div>
+
+        <div class="node worker" style="left:412px;top:56px;width:340px;height:84px">
+          <div class="head"><h2>worker B</h2><span class="tag">评审 · 高风险</span></div>
+          <p>只读 · 独立上下文</p>
+          <div class="sub">验收由助理做；高风险动作才另起</div>
+        </div>
+
+        <div class="node worker" style="left:792px;top:56px;width:340px;height:84px">
+          <div class="head"><h2>worker C</h2><span class="tag">通用</span></div>
+          <p>按任务派发 · 独立预算</p>
+          <div class="sub">超时与预算由任务表下发</div>
+        </div>
+      </div>
+
+      <!-- exec -->
+      <div class="zone exec" style="left:40px;top:740px;width:1200px;height:240px">
+        <div class="zone-label">执行位置 · 按任务路由</div>
+        <div class="zone-note" style="top:16px;bottom:auto">worker 在服务器；文件/命令可落到笔记本；离线立即报告</div>
+
+        <div class="row-label" style="left:32px;top:22px">服务器</div>
+
+        <div class="node exec-box" style="left:120px;top:28px;width:330px;height:64px">
+          <h2>工作区（cwd）</h2>
+          <div class="sub">任务启动时指定，不共享</div>
+        </div>
+
+        <div class="node exec-box" style="left:470px;top:28px;width:330px;height:64px">
+          <h2>git worktree（写隔离）</h2>
+          <div class="sub">写操作不互相踩</div>
+        </div>
+
+        <div class="node exec-box" style="left:820px;top:28px;width:330px;height:64px">
+          <h2>bash · 文件 · 网络</h2>
+          <div class="sub">按角色预设开放</div>
+        </div>
+
+        <div class="row-label" style="left:32px;top:128px">笔记本</div>
+
+        <div class="node machine" style="left:120px;top:116px;width:500px;height:104px">
+          <div class="head"><h2>MacBook · 在线</h2><span class="tag">pi-env</span></div>
+          <p>文件 / 命令在本地执行，结果回传</p>
+          <div class="sub">按任务指定路径；边界是用户权限 + Tailscale ACL</div>
+          <div class="sub">worker 仍在服务器，会话不落到机器上</div>
+        </div>
+
+        <div class="node machine offline" style="left:650px;top:116px;width:500px;height:104px">
+          <div class="head"><h2>MacBook · 离线</h2><span class="tag">不可控</span></div>
+          <p>连接失败即结束，不排队、不重试</p>
+          <div class="sub">报告 <code>machine_offline</code>，助理告诉你哪台没开机</div>
+          <div class="sub">需要排队等开机时，再显式打开这个开关</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section class="notes">
+    <div class="card">
+      <h3>数据流</h3>
+      <ol>
+        <li><b>飞书 → 网关</b>：长连接收到私聊/@ 消息，按 <code>event_id</code> 去重，只放行你的 <code>open_id</code>。</li>
+        <li><b>线程</b>：默认进主线程；<code>/运动</code> 这类前缀进旁聊；PWA 里也可以直接输入（一次性链接换 Cookie）。同一人格、同一份记忆与目标。</li>
+        <li><b>决策与验收</b>：直接答、派 worker、追问或忽略；worker 的报告由助理验收，高风险动作才另起只读评审。</li>
+        <li><b>dispatch</b>：启动 <code>pi --mode rpc</code> 子进程，带上任务描述、cwd、工具面、预算和目标机器。</li>
+        <li><b>执行</b>：worker 在服务器；需要本地文件/命令时，经 <code>pi-env</code> 落到某台笔记本。机器离线立即返回 <code>machine_offline</code>，不排队。上传的图片/文件先在 artifacts 落盘，worker 只读路径。</li>
+        <li><b>报告</b>：只回 <code>{ status, summary, artifacts, next }</code>，写入任务表；需要时用 <code>--session</code> 续上同一个会话。</li>
+        <li><b>提醒</b>：调度器读目标的 <code>next_check</code>，发 Web Push + 应用内收件箱；宕机后只补发一次。</li>
+        <li><b>Watchdog</b>：5 分钟无心跳追问，15 分钟终止；它只盯 worker，不主动打扰你。</li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <h3>已定决策</h3>
+      <ul>
+        <li>单用户，飞书 <b>只进不出</b></li>
+        <li>PWA 可输入；飞书仍是唯一外部入口</li>
+        <li>登录：一次性链接 → Cookie</li>
+        <li>同一助理：主线程 + 旁聊</li>
+        <li><b>目标</b> = 文档 + 视图，不是会话</li>
+        <li>计划 = JSON + 渲染文本</li>
+        <li>worker 独立进程，<b>不共享记忆</b></li>
+        <li>验收归助理，评审按风险</li>
+        <li>PWA 安装 + Web Push</li>
+        <li>PWA 基线：Muse 三栏 + Liquid Glass</li>
+        <li>worker 在服务器，工具按机器路由</li>
+        <li>机器离线立即报告，不排队</li>
+        <li>自有域名 + Caddy 自动证书</li>
+        <li>确认只覆盖外发与破坏性动作</li>
+      </ul>
+
+      <h3>v1 不做</h3>
+      <ul>
+        <li>飞书出站（消息 / 卡片 / 通知）</li>
+        <li>群聊与多用户</li>
+        <li>通用 cron（只有目标提醒）</li>
+        <li>公网 webhook 与验签</li>
+        <li>在笔记本上跑完整 worker 进程</li>
+        <li>队列等待机器开机</li>
+        <li>语音 / 视频消息</li>
+        <li>qmd 语义检索（v1 关闭）</li>
+      </ul>
+    </div>
+  </section>
+
+  <div class="defaults">
+    <div class="default">
+      <div class="k">HTTPS</div>
+      <div class="v">自有域名指向服务器，Caddy 自动证书；飞书长连接只出站，不需要回调地址。</div>
+    </div>
+    <div class="default">
+      <div class="k">机器路由</div>
+      <div class="v">机器表记 label、Tailscale 主机、允许路径与在线状态；连接 5 秒超时、2 次重试，失败即 <code>machine_offline</code>。</div>
+    </div>
+    <div class="default">
+      <div class="k">提醒策略</div>
+      <div class="v">30 秒 tick；静默 22:00–08:00；每个目标每天最多 1 条；模板文案 + 深链接，不额外调用模型。</div>
+    </div>
+    <div class="default">
+      <div class="k">记忆子集</div>
+      <div class="v"><code>npm:pi-memory</code> 只在助理线程加载（主线程 + 旁聊）；worker 不加载；关 qmd、关退出总结。</div>
+    </div>
+    <div class="default">
+      <div class="k">旁聊成本</div>
+      <div class="v">旁聊与主线程共享同一份记忆文件；worker 不加载；注入量随文件大小，上限 16K 字符。</div>
+    </div>
+  </div>
+
+  <footer>
+    个人助理 · 飞书入口版 · 架构草案 v1 · 2026-11-15。图中没有飞书出站箭头，是刻意的。<a href="pwa-mock.html" style="color:#2f5d8a;text-decoration:none;margin-left:8px">PWA 视觉稿 →</a>
+  </footer>
+</main>
+<script>
+  // Scale the fixed 1280-wide canvas down to the available width, so the
+  // diagram stays whole in a narrow pane instead of being clipped.
+  (() => {
+    const wrap = document.querySelector(".canvas-wrap");
+    const canvas = document.querySelector(".canvas");
+    if (!wrap || !canvas) return;
+    const W = 1280;
+    const H = 1000;
+    const fit = () => {
+      const scale = Math.min(1, wrap.clientWidth / W);
+      canvas.style.transform = "scale(" + scale + ")";
+      wrap.style.height = Math.round(H * scale) + "px";
+    };
+    new ResizeObserver(fit).observe(wrap.parentElement);
+    fit();
+  })();
+</script>
+</body>
+</html>
