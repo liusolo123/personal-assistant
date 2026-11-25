@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F8FC" />
+		<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12161D" />
+		<title>登录 | 个人助理</title>
+		<link rel="icon" href="data:," />
+		<link rel="stylesheet" href="/login.css" />
+	</head>
+	<body>
+		<main class="folio" aria-labelledby="login-heading">
+			<header>
+				<svg
+					aria-hidden="true"
+					class="mark"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.7"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<path d="M3 5.5h13v9H9l-3 3v-3H3z" />
+					<path d="M11 18h5l2.5 2.5V18H21V9.5h-2" />
+				</svg>
+				<h1 id="login-heading">登录个人助理</h1>
+			</header>
+			<form action="/login" method="post">
+				<input type="hidden" name="next" value="{{next}}" />
+				<!-- login-error -->
+				<label for="username">账号</label>
+				<input id="username" name="username" type="text" autocomplete="username" maxlength="64" autocapitalize="none" spellcheck="false" required />
+				<label for="password">密码</label>
+				<input id="password" name="password" type="password" autocomplete="current-password" required />
+				<label class="remember">
+					<input name="remember" type="checkbox" value="yes" data-remember />
+					保持登录 30 天
+				</label>
+				<button type="submit">登录</button>
+			</form>
+		</main>
+	</body>
+</html>

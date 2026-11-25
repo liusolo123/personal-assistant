@@ -1,0 +1,32 @@
+[Unit]
+Description=Personal assistant backend for lxy
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=personal-assistant-lxy
+Group=personal-assistant-lxy
+WorkingDirectory=/opt/personal-assistant/current
+Environment=PATH=/opt/personal-assistant/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=ASSISTANT_DATA_DIR=/var/lib/personal-assistant-lxy
+Environment=ASSISTANT_BACKEND_SOCKET=/run/assistant-isolation/lxy/http.sock
+ExecStartPre=/usr/bin/rm -f /run/assistant-isolation/lxy/http.sock
+ExecStart=/usr/bin/env node src/main-thread/server.ts
+Restart=on-failure
+RestartSec=5s
+StateDirectory=personal-assistant-lxy
+StateDirectoryMode=0700
+ReadWritePaths=/run/assistant-isolation/lxy
+MemoryMax=352M
+MemorySwapMax=0
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

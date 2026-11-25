@@ -1,0 +1,28 @@
+[Unit]
+Description=Personal assistant main thread
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=personal-assistant
+Group=personal-assistant
+WorkingDirectory=/opt/personal-assistant/current
+Environment=PATH=/opt/personal-assistant/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PORT=4173
+Environment=ASSISTANT_DATA_DIR=/var/lib/personal-assistant
+ExecStart=/usr/bin/env node src/main-thread/server.ts
+Restart=on-failure
+RestartSec=5s
+StateDirectory=personal-assistant
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

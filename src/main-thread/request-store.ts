@@ -1,0 +1,313 @@
+// Owns the durable queue and the single writer lock for the main thread.
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { AttachmentStore } from "./attachment-store.ts";
+import type { RequestErrorCode } from "./request-error.ts";
+
+export type RequestStatus = "queued" | "running" | "completed" | "interrupted" | "failed";
+
+export type RequestRow = {
+	seq: number;
+	requestId: string;
+	receivedAt: number;
+	status: RequestStatus;
+	text: string | null;
+	errorCode: RequestErrorCode | null;
+	errorSummary: string | null;
+};
+
+export type HistoryRequest = { sourceId: string; quote: boolean; question: string };
+export type QueuedRequest = RequestRow & { text: string; history?: HistoryRequest };
+export type InsertRow = { insertId: string; requestId: string; text: string };
+
+const columns =
+	"seq, request_id AS requestId, received_at AS receivedAt, status, text, error_code AS errorCode, error_summary AS errorSummary";
+const insertColumns = "insert_id AS insertId, request_id AS requestId, text";
+
+/** Cheaply checks whether a thread queue has unfinished work without acquiring its writer lock or opening Pi. */
+export function hasPendingRequests(dataDir: string): boolean {
+	const path = join(dataDir, "main-queue.db");
+	if (!existsSync(path)) return false;
+	try {
+		const db = new DatabaseSync(path, { readOnly: true });
+		try {
+			return db.prepare("SELECT 1 FROM requests WHERE status IN ('queued', 'running') LIMIT 1").get() !== undefined;
+		} finally {
+			db.close();
+		}
+	} catch {
+		// Unrecovered WAL or unreadable state after a crash should trigger full recovery on open.
+		return true;
+	}
+}
+
+export class RequestStore {
+	readonly attachments: AttachmentStore;
+	readonly #lock: DatabaseSync;
+	readonly #db: DatabaseSync;
+
+	constructor(dataDir: string) {
+		mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+		// A separate database holds the OS lock without blocking the queue's own commits.
+		// SQLite releases it on process death; never unlink this file to release the lock.
+		this.#lock = new DatabaseSync(join(dataDir, "main-writer.db"));
+		try {
+			this.#lock.exec("BEGIN EXCLUSIVE");
+		} catch (cause) {
+			this.#lock.close();
+			throw new Error(`cannot acquire the main thread writer lock in ${dataDir}`, { cause });
+		}
+		try {
+			this.#db = openQueue(join(dataDir, "main-queue.db"));
+			try {
+				this.attachments = new AttachmentStore(this.#db, dataDir);
+			} catch (error) {
+				this.#db.close();
+				throw error;
+			}
+		} catch (error) {
+			this.#lock.close();
+			throw error;
+		}
+	}
+
+	get sessionId(): string | null {
+		const row = this.#db.prepare("SELECT session_id AS id FROM main_thread WHERE singleton = 1").get();
+		// The schema and initial insert guarantee a single nullable text value.
+		return (row as { id: string | null }).id;
+	}
+
+	bindSession(id: string): void {
+		this.#db.prepare("UPDATE main_thread SET session_id = ? WHERE singleton = 1").run(id);
+	}
+
+	accept(
+		requestId: string,
+		text: string,
+		receivedAt: number,
+		history?: HistoryRequest,
+		attachmentDigest?: string,
+	): { row: RequestRow; inserted: boolean } | undefined {
+		this.#db.exec("BEGIN");
+		let inserted: boolean;
+		try {
+			const { changes } = this.#db
+				.prepare(
+					"INSERT OR IGNORE INTO requests (request_id, received_at, status, text) VALUES (?, ?, 'queued', ?)",
+				)
+				.run(requestId, receivedAt, text);
+			inserted = changes === 1;
+			if (inserted && !this.attachments.commit(requestId, attachmentDigest)) {
+				this.#db.exec("ROLLBACK");
+				return;
+			}
+			if (inserted && history) {
+				this.#db
+					.prepare("INSERT INTO history_requests VALUES (?, ?, ?, ?)")
+					.run(requestId, history.sourceId, Number(history.quote), history.question);
+			}
+			this.#db.exec("COMMIT");
+		} catch (error) {
+			this.#db.exec("ROLLBACK");
+			throw error;
+		}
+		// The insert or an earlier acceptance guarantees this row; only this process writes it.
+		return { row: this.get(requestId) as RequestRow, inserted };
+	}
+
+	acceptResend(
+		requestId: string,
+		sourceRequestId: string,
+		text: string,
+		receivedAt: number,
+		includeAttachments: boolean,
+		history?: HistoryRequest,
+	): { kind: "accepted"; row: RequestRow; inserted: boolean } | { kind: "attachments_deleted" } {
+		this.#db.exec("BEGIN");
+		let createdClones: string[] = [];
+		try {
+			const { changes } = this.#db
+				.prepare(
+					"INSERT OR IGNORE INTO requests (request_id, received_at, status, text) VALUES (?, ?, 'queued', ?)",
+				)
+				.run(requestId, receivedAt, text);
+			const inserted = changes === 1;
+			if (inserted && includeAttachments) {
+				const cloned = this.attachments.cloneForRequest(sourceRequestId, requestId);
+				if (cloned.kind === "deleted") {
+					this.#db.exec("ROLLBACK");
+					return { kind: "attachments_deleted" };
+				}
+				createdClones = cloned.createdIds;
+			}
+			if (inserted && history) {
+				this.#db
+					.prepare("INSERT INTO history_requests VALUES (?, ?, ?, ?)")
+					.run(requestId, history.sourceId, Number(history.quote), history.question);
+			}
+			this.#db.exec("COMMIT");
+			return { kind: "accepted", row: this.get(requestId) as RequestRow, inserted };
+		} catch (error) {
+			this.#db.exec("ROLLBACK");
+			this.attachments.discardClones(createdClones);
+			throw error;
+		}
+	}
+
+	get(requestId: string): RequestRow | undefined {
+		return this.#db.prepare(`SELECT ${columns} FROM requests WHERE request_id = ?`).get(requestId) as
+			| RequestRow
+			| undefined;
+	}
+
+	getInsert(insertId: string): InsertRow | undefined {
+		return this.#db.prepare(`SELECT ${insertColumns} FROM insertions WHERE insert_id = ?`).get(insertId) as
+			| InsertRow
+			| undefined;
+	}
+
+	insertions(requestId: string): InsertRow[] {
+		return this.#db
+			.prepare(`SELECT ${insertColumns} FROM insertions WHERE request_id = ? ORDER BY seq`)
+			.all(requestId) as InsertRow[];
+	}
+
+	insertionsForRequests(requestIds: readonly string[]): Map<string, InsertRow[]> {
+		const grouped = new Map<string, InsertRow[]>();
+		if (!requestIds.length) return grouped;
+		const placeholders = requestIds.map(() => "?").join(", ");
+		const rows = this.#db
+			.prepare(`SELECT ${insertColumns} FROM insertions WHERE request_id IN (${placeholders}) ORDER BY seq`)
+			.all(...requestIds) as InsertRow[];
+		for (const row of rows) {
+			const list = grouped.get(row.requestId);
+			if (list) list.push(row);
+			else grouped.set(row.requestId, [row]);
+		}
+		return grouped;
+	}
+
+	acceptInsert({ insertId, requestId, text }: InsertRow): void {
+		this.#db
+			.prepare("INSERT INTO insertions (insert_id, request_id, text) VALUES (?, ?, ?)")
+			.run(insertId, requestId, text);
+	}
+
+	queued(): QueuedRequest | undefined {
+		// The CHECK constraint guarantees that queued requests still have their input.
+		const row = this.#db
+			.prepare(`SELECT ${columns} FROM requests WHERE status = 'queued' ORDER BY seq LIMIT 1`)
+			.get() as (RequestRow & { text: string }) | undefined;
+		if (!row) return;
+		const lookup = this.#db
+			.prepare("SELECT source_id AS sourceId, quote, question FROM history_requests WHERE request_id = ?")
+			.get(row.requestId) as (Omit<HistoryRequest, "quote"> & { quote: 0 | 1 }) | undefined;
+		return lookup ? { ...row, history: { ...lookup, quote: lookup.quote === 1 } } : row;
+	}
+
+	list(): RequestRow[] {
+		// All field types and statuses are constrained by the queue schema.
+		return this.#db.prepare(`SELECT ${columns} FROM requests ORDER BY seq`).all() as RequestRow[];
+	}
+
+	page(limit: number, before?: number): { rows: RequestRow[]; hasMore: boolean } {
+		const fetched = (
+			before === undefined
+				? this.#db.prepare(`SELECT ${columns} FROM requests ORDER BY seq DESC LIMIT ?`).all(limit + 1)
+				: this.#db
+						.prepare(`SELECT ${columns} FROM requests WHERE seq < ? ORDER BY seq DESC LIMIT ?`)
+						.all(before, limit + 1)
+		) as RequestRow[];
+		const hasMore = fetched.length > limit;
+		return { rows: fetched.slice(0, limit).reverse(), hasMore };
+	}
+
+	priorRequest(requestId: string): RequestRow | undefined {
+		return this.#db
+			.prepare(`SELECT ${columns} FROM requests WHERE seq <
+			(SELECT seq FROM requests WHERE request_id = ?) ORDER BY seq DESC LIMIT 1`)
+			.get(requestId) as RequestRow | undefined;
+	}
+
+	markAwaitingAttachment(requestId: string): void {
+		this.#db.prepare("INSERT INTO attachment_waits VALUES (?)").run(requestId);
+	}
+
+	awaitsAttachment(requestId: string): boolean {
+		return this.#db.prepare("SELECT 1 FROM attachment_waits WHERE request_id = ?").get(requestId) !== undefined;
+	}
+
+	start(requestId: string): void {
+		this.#db.prepare("UPDATE requests SET status = 'running' WHERE request_id = ?").run(requestId);
+	}
+
+	handOff(requestId: string): void {
+		this.#db.prepare("UPDATE requests SET text = NULL WHERE request_id = ?").run(requestId);
+	}
+
+	finish(
+		requestId: string,
+		status: "completed" | "interrupted" | "failed",
+		error?: { code: RequestErrorCode; summary: string },
+	): void {
+		this.#db
+			.prepare("UPDATE requests SET status = ?, error_code = ?, error_summary = ? WHERE request_id = ?")
+			.run(status, error?.code ?? null, error?.summary ?? null, requestId);
+	}
+
+	close(): void {
+		this.attachments.close();
+		this.#db.close();
+		this.#lock.close();
+	}
+}
+
+function openQueue(path: string): DatabaseSync {
+	const db = new DatabaseSync(path);
+	try {
+		db.exec(`
+			PRAGMA journal_mode = WAL;
+			PRAGMA synchronous = FULL;
+			CREATE TABLE IF NOT EXISTS main_thread (
+				singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+				session_id TEXT
+			) STRICT;
+			INSERT OR IGNORE INTO main_thread (singleton) VALUES (1);
+			CREATE TABLE IF NOT EXISTS requests (
+				seq INTEGER PRIMARY KEY,
+				request_id TEXT NOT NULL UNIQUE,
+				received_at INTEGER NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'interrupted', 'failed')),
+				text TEXT CHECK (status <> 'queued' OR text IS NOT NULL)
+			) STRICT;
+			CREATE INDEX IF NOT EXISTS pending_requests ON requests (seq) WHERE status = 'queued';
+			CREATE TABLE IF NOT EXISTS insertions (
+				seq INTEGER PRIMARY KEY,
+				insert_id TEXT NOT NULL UNIQUE,
+				request_id TEXT NOT NULL REFERENCES requests(request_id),
+				text TEXT NOT NULL
+			) STRICT;
+			CREATE INDEX IF NOT EXISTS insertions_by_request ON insertions (request_id, seq);
+			CREATE TABLE IF NOT EXISTS history_requests (
+				request_id TEXT PRIMARY KEY REFERENCES requests(request_id),
+				source_id TEXT NOT NULL,
+				quote INTEGER NOT NULL CHECK (quote IN (0, 1)),
+				question TEXT NOT NULL
+			) STRICT;
+			CREATE TABLE IF NOT EXISTS attachment_waits (
+				request_id TEXT PRIMARY KEY REFERENCES requests(request_id)
+			) STRICT;
+		`);
+		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'error_code'").get()) {
+			db.exec("ALTER TABLE requests ADD COLUMN error_code TEXT");
+		}
+		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'error_summary'").get()) {
+			db.exec("ALTER TABLE requests ADD COLUMN error_summary TEXT");
+		}
+		return db;
+	} catch (error) {
+		db.close();
+		throw new Error(`cannot open the main thread queue at ${path}`, { cause: error });
+	}
+}

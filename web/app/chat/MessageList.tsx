@@ -1,0 +1,463 @@
+import { memo, useState } from "react";
+import { attachmentUrl, formatFileSize, ruleLabels, statusLabels, timeFormat } from "./api.ts";
+import { MarkdownBlock } from "./MarkdownBlock.tsx";
+import type {
+	ChatRequest,
+	HistoryAttachment,
+	InsertionItem,
+	PendingSubmission,
+	ThreadRow,
+	TrackerProposal,
+} from "./types.ts";
+
+type MessageListProps = {
+	currentId: string;
+	ready: boolean;
+	archived: boolean;
+	requests: ChatRequest[];
+	hasMore: boolean;
+	oldestSeq: number | null;
+	loadingOlder: boolean;
+	olderError: string;
+	liveDraft: { requestId: string; text: string } | null;
+	liveActivity: { requestId: string; label: string } | null;
+	pending: PendingSubmission | null;
+	submitting: boolean;
+	resendingId: string | null;
+	copiedId: string | null;
+	threadLinksByRequest: ReadonlyMap<string, ThreadRow>;
+	proposals: Readonly<Record<string, TrackerProposal>>;
+	onLoadOlder: () => void;
+	onDeleteAttachmentClick: (file: HistoryAttachment, summary: HTMLElement | null) => void;
+	onCopyReply: (requestId: string, text: string) => void;
+	onResendClick: (req: ChatRequest) => void;
+	onSwitchThread: (id: string, title?: string) => void;
+	onConfirmThreadLink: (link: ThreadRow) => Promise<void>;
+	onDecideProposal: (proposal: TrackerProposal, decision: "accept" | "decline") => Promise<void>;
+	onRetryPending: (pending: PendingSubmission) => void;
+};
+
+export function MessageList({
+	currentId,
+	ready,
+	archived,
+	requests,
+	hasMore,
+	oldestSeq,
+	loadingOlder,
+	olderError,
+	liveDraft,
+	liveActivity,
+	pending,
+	submitting,
+	resendingId,
+	copiedId,
+	threadLinksByRequest,
+	proposals,
+	onLoadOlder,
+	onDeleteAttachmentClick,
+	onCopyReply,
+	onResendClick,
+	onSwitchThread,
+	onConfirmThreadLink,
+	onDecideProposal,
+	onRetryPending,
+}: MessageListProps) {
+	return (
+		<div className="history">
+			{hasMore && (
+				<div className="history-more">
+					<button
+						type="button"
+						id="load-older"
+						className="btn btn-subtle"
+						disabled={loadingOlder || oldestSeq === null}
+						onClick={onLoadOlder}
+					>
+						{loadingOlder ? "正在加载…" : "加载更早消息"}
+					</button>
+					{olderError && <output className="notice">{olderError}</output>}
+				</div>
+			)}
+			<div id="empty" className="empty" hidden={!ready || requests.length > 0 || Boolean(pending)}>
+				<h2>开始对话</h2>
+				<p>随时发消息、粘贴截图或拖拽文档，记录运动与想法。</p>
+			</div>
+
+			<ol id="messages" className="messages" aria-label="对话历史">
+				{requests.map((req) => {
+					const draftText =
+						liveDraft && liveDraft.requestId === req.requestId && req.status === "running"
+							? liveDraft.text
+							: null;
+					const activityLabel =
+						liveActivity && liveActivity.requestId === req.requestId && req.status === "running"
+							? liveActivity.label
+							: null;
+					return (
+						<TurnItem
+							key={req.requestId}
+							currentId={currentId}
+							req={req}
+							draftText={draftText}
+							activityLabel={activityLabel}
+							ready={ready}
+							archived={archived}
+							hasPending={Boolean(pending)}
+							resendingId={resendingId}
+							copied={copiedId === req.requestId}
+							threadLink={threadLinksByRequest.get(req.requestId)}
+							proposal={req.status === "completed" ? proposals[req.requestId] : undefined}
+							onDeleteAttachmentClick={onDeleteAttachmentClick}
+							onCopyReply={onCopyReply}
+							onResendClick={onResendClick}
+							onSwitchThread={onSwitchThread}
+							onConfirmThreadLink={onConfirmThreadLink}
+							onDecideProposal={onDecideProposal}
+						/>
+					);
+				})}
+
+				{pending && !archived && (
+					<li className="turn">
+						<div className="user">
+							<p className="meta">
+								<time dateTime={new Date(pending.receivedAt).toISOString()}>
+									{timeFormat.format(new Date(pending.receivedAt))}
+								</time>
+								<span className="state" data-status={submitting ? "sending" : "unconfirmed"}>
+									{statusLabels[submitting ? "sending" : "unconfirmed"]}
+								</span>
+							</p>
+							{pending.text && <p className="copy">{pending.text}</p>}
+							{pending.attachmentCount ? (
+								<div className="turn-attachments">{pending.attachmentCount} 个附件</div>
+							) : null}
+							<button
+								type="button"
+								className="btn btn-subtle retry"
+								hidden={submitting}
+								onClick={() => onRetryPending(pending)}
+							>
+								重试发送
+							</button>
+						</div>
+					</li>
+				)}
+			</ol>
+		</div>
+	);
+}
+
+type TurnItemProps = {
+	currentId: string;
+	req: ChatRequest;
+	draftText: string | null;
+	activityLabel: string | null;
+	ready: boolean;
+	archived: boolean;
+	hasPending: boolean;
+	resendingId: string | null;
+	copied: boolean;
+	threadLink: ThreadRow | undefined;
+	proposal: TrackerProposal | undefined;
+	onDeleteAttachmentClick: (file: HistoryAttachment, summary: HTMLElement | null) => void;
+	onCopyReply: (requestId: string, text: string) => void;
+	onResendClick: (req: ChatRequest) => void;
+	onSwitchThread: (id: string, title?: string) => void;
+	onConfirmThreadLink: (link: ThreadRow) => Promise<void>;
+	onDecideProposal: (proposal: TrackerProposal, decision: "accept" | "decline") => Promise<void>;
+};
+
+const TurnItem = memo(function TurnItem({
+	currentId,
+	req,
+	draftText,
+	activityLabel,
+	ready,
+	archived,
+	hasPending,
+	resendingId,
+	copied,
+	threadLink,
+	proposal,
+	onDeleteAttachmentClick,
+	onCopyReply,
+	onResendClick,
+	onSwitchThread,
+	onConfirmThreadLink,
+	onDecideProposal,
+}: TurnItemProps) {
+	const insertions = req.insertions ?? [];
+	const hasTextOrInsertions = req.replies.some((r) => Boolean(r.text)) || Boolean(draftText) || insertions.length > 0;
+	const showActivity = req.status === "running" && (Boolean(activityLabel) || !hasTextOrInsertions);
+	const hasReplyContent = hasTextOrInsertions || showActivity;
+	const fullReplyText = req.replies
+		.map((r) => r.text)
+		.filter(Boolean)
+		.join("\n\n");
+	const resendable = req.status === "failed" || req.status === "interrupted";
+	const hasAttachments = Boolean(req.attachments && req.attachments.length > 0);
+	const hasDeletedAttachment = Boolean(req.attachments?.some((file) => file.deleted));
+	const hasText = Boolean(req.user.text.trim());
+	const canResend = resendable && !archived && (hasDeletedAttachment ? hasText : hasText || hasAttachments);
+
+	return (
+		<li className="turn">
+			<div className="user">
+				<p className="meta">
+					<time dateTime={new Date(req.receivedAt).toISOString()}>
+						{timeFormat.format(new Date(req.receivedAt))}
+					</time>
+					<span className="state" data-status={req.status}>
+						{statusLabels[req.status]}
+					</span>
+				</p>
+				{req.user.text && <p className="copy">{req.user.text}</p>}
+				{req.attachments && req.attachments.length > 0 && (
+					<div className="turn-attachments">
+						<details className="attachment-list" open={req.attachments.length === 1}>
+							<summary>{req.attachments.length} 个附件</summary>
+							<ul>
+								{req.attachments.map((file) => {
+									const url = attachmentUrl(currentId, file.id);
+									return (
+										<li key={file.id} className="attachment-entry">
+											{!file.deleted && ["png", "jpeg", "webp"].includes(file.format) && (
+												<a
+													className="attachment-preview"
+													href={url}
+													target="_blank"
+													rel="noopener noreferrer"
+												>
+													<img src={url} alt={`预览 ${file.name}`} loading="lazy" />
+												</a>
+											)}
+											<div className="attachment-row">
+												<div className="attachment-info">
+													<span className="attachment-name">{file.name}</span>
+													<span className="attachment-meta">
+														{file.deleted ? "附件已删除" : formatFileSize(file.size)}
+													</span>
+												</div>
+												{!file.deleted && (
+													<>
+														<a
+															className="attachment-command"
+															href={url}
+															download={file.name}
+															aria-label={`下载 ${file.name}`}
+														>
+															下载
+														</a>
+														<button
+															type="button"
+															className="attachment-command"
+															aria-label={`删除 ${file.name}`}
+															onClick={(event) => {
+																const summary =
+																	event.currentTarget
+																		.closest(".attachment-list")
+																		?.querySelector<HTMLElement>("summary") ?? null;
+																onDeleteAttachmentClick(file, summary);
+															}}
+														>
+															删除
+														</button>
+													</>
+												)}
+											</div>
+										</li>
+									);
+								})}
+							</ul>
+						</details>
+					</div>
+				)}
+			</div>
+
+			<div className="reply" hidden={!hasReplyContent}>
+				<div className="reply-head">
+					<p className="meta">助理</p>
+					{req.status === "completed" && fullReplyText && (
+						<button type="button" className="copy-btn" onClick={() => onCopyReply(req.requestId, fullReplyText)}>
+							{copied ? "已复制" : "复制回复"}
+						</button>
+					)}
+				</div>
+				<div className="reply-text">
+					{Array.from({ length: req.replies.length + 1 }, (_, index) => {
+						const beforeInsertions = insertions.filter((item) => item.afterReplies === index);
+						const replyPart = req.replies[index];
+						return (
+							<div key={`slot-${req.requestId}-${index}`}>
+								{beforeInsertions.map((item, insIdx) => (
+									<InsertionBubble key={item.insertId ?? `ins-${index}-${insIdx}`} item={item} />
+								))}
+								{replyPart?.text && <MarkdownBlock text={replyPart.text} />}
+							</div>
+						);
+					})}
+					{draftText && <MarkdownBlock text={draftText} />}
+					{insertions
+						.filter((item) => item.afterReplies === null)
+						.map((item, insIdx) => (
+							<InsertionBubble key={item.insertId ?? `tail-${insIdx}`} item={item} />
+						))}
+				</div>
+				{showActivity && (
+					<output className="reply-activity" aria-live="polite">
+						<span className="reply-activity-dot" aria-hidden="true" />
+						<span>{activityLabel ? `${activityLabel}…` : "正在思考…"}</span>
+					</output>
+				)}
+			</div>
+
+			{resendable && (req.errorSummary || canResend || (hasDeletedAttachment && !hasText)) && (
+				<div className="turn-issue" data-status={req.status}>
+					<p className="turn-issue-text">
+						{req.errorSummary ?? (req.status === "failed" ? "回复失败。" : "回复已中断。")}
+						{hasDeletedAttachment && !hasText ? " 附件原件已删除，无法重新发送。" : ""}
+					</p>
+					{canResend && (
+						<button
+							type="button"
+							className="btn btn-subtle resend-btn"
+							disabled={!ready || hasPending || Boolean(resendingId)}
+							onClick={() => onResendClick(req)}
+						>
+							{resendingId === req.requestId ? "正在发送…" : hasDeletedAttachment ? "仅重发文字" : "重新发送"}
+						</button>
+					)}
+				</div>
+			)}
+
+			{threadLink && (
+				<ThreadLinkCard
+					link={threadLink}
+					onOpen={() => onSwitchThread(threadLink.id, threadLink.title)}
+					onConfirm={() => onConfirmThreadLink(threadLink)}
+				/>
+			)}
+
+			{proposal && (
+				<ProposalCard proposal={proposal} onDecide={(decision) => onDecideProposal(proposal, decision)} />
+			)}
+		</li>
+	);
+});
+
+function InsertionBubble({ item }: { item: InsertionItem }) {
+	const label = item.status === "delivered" ? "已插入" : item.status === "pending" ? "等待插入" : "插入已中断";
+	return (
+		<div className="insertion">
+			<p className="meta" data-status={item.status}>
+				{label}
+			</p>
+			<p className="copy">{item.text}</p>
+		</div>
+	);
+}
+
+function ThreadLinkCard({
+	link,
+	onOpen,
+	onConfirm,
+}: {
+	link: ThreadRow;
+	onOpen: () => void;
+	onConfirm: () => Promise<void>;
+}) {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const proposed = link.state === "proposed";
+
+	return (
+		<div className="thread-link">
+			<span>{`${proposed ? "建议 · " : ""}${link.title}`}</span>
+			<button
+				type="button"
+				className="btn btn-subtle"
+				disabled={busy}
+				onClick={() => {
+					if (!proposed) {
+						onOpen();
+						return;
+					}
+					setBusy(true);
+					setError("");
+					void onConfirm()
+						.catch((err) => setError(err instanceof Error ? err.message : "操作失败，请重试。"))
+						.finally(() => setBusy(false));
+				}}
+			>
+				{proposed ? "确认新建" : "打开旁聊"}
+			</button>
+			{error && (
+				<output className="notice" style={{ margin: 0 }}>
+					{error}
+				</output>
+			)}
+		</div>
+	);
+}
+
+function ProposalCard({
+	proposal,
+	onDecide,
+}: {
+	proposal: TrackerProposal;
+	onDecide: (decision: "accept" | "decline") => Promise<void>;
+}) {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const question = `${proposal.trackerId ? "修改" : "新增"}追踪项「${proposal.name}」：${ruleLabels[proposal.rule]}`;
+	const resolvedLabel =
+		proposal.state === "accepted"
+			? "已应用"
+			: proposal.state === "declined"
+				? "未应用"
+				: proposal.state === "stale"
+					? "规则已变更，建议未应用"
+					: "";
+
+	return (
+		<div className="thread-link">
+			<span>{`${proposal.state === "pending" ? "建议 · " : ""}${question}`}</span>
+			{proposal.state === "pending" ? (
+				<>
+					{(
+						[
+							["是", "accept"],
+							["否", "decline"],
+						] as const
+					).map(([label, decision]) => (
+						<button
+							key={decision}
+							type="button"
+							className={decision === "accept" ? "btn btn-primary" : "btn"}
+							disabled={busy}
+							aria-label={`${label}，${decision === "accept" ? "应用" : "不应用"}建议：${question}`}
+							onClick={() => {
+								setBusy(true);
+								setError("");
+								void onDecide(decision)
+									.catch((err) => setError(err instanceof Error ? err.message : "操作失败，请重试。"))
+									.finally(() => setBusy(false));
+							}}
+						>
+							{label}
+						</button>
+					))}
+					{error && (
+						<output className="notice" style={{ margin: 0 }}>
+							{error}
+						</output>
+					)}
+				</>
+			) : (
+				<output className="badge badge-muted">{resolvedLabel}</output>
+			)}
+		</div>
+	);
+}

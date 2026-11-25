@@ -1,0 +1,236 @@
+import type { RefObject } from "react";
+import { sessionPath, sessionToken } from "../shared/session.ts";
+import { useTheme } from "../shared/theme.ts";
+import type { ThreadRow } from "./types.ts";
+
+type SidebarProps = {
+	open: boolean;
+	panelCloseRef: RefObject<HTMLButtonElement | null>;
+	threads: ThreadRow[];
+	currentId: string;
+	currentTitle: string;
+	archived: boolean;
+	continueDisabled: boolean;
+	panelNotice: string;
+	logoutVisible: boolean;
+	onClose: () => void;
+	onSwitchThread: (id: string, title?: string) => void;
+	onOpenThreadDialog: (action: "create" | "continue" | "rename", title: string, initial?: string) => void;
+	onArchiveThread: () => void;
+};
+
+export function Sidebar({
+	open,
+	panelCloseRef,
+	threads,
+	currentId,
+	currentTitle,
+	archived,
+	continueDisabled,
+	panelNotice,
+	logoutVisible,
+	onClose,
+	onSwitchThread,
+	onOpenThreadDialog,
+	onArchiveThread,
+}: SidebarProps) {
+	const { label: themeLabel, cycleTheme } = useTheme();
+	const activeThreadRows = threads.filter(({ state }) => state === "active");
+	const archivedThreadRows = threads.filter(({ state }) => state === "archived");
+
+	return (
+		<nav id="thread-panel" aria-label="会话列表" hidden={!open}>
+			<div className="panel-brand">
+				<svg
+					aria-hidden="true"
+					className="topbar-mark"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					strokeWidth="1.7"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				>
+					<path d="M3 5.5h13v9H9l-3 3v-3H3z" />
+					<path d="M11 18h5l2.5 2.5V18H21V9.5h-2" />
+				</svg>
+				<span>个人助理</span>
+				<button
+					ref={panelCloseRef}
+					id="thread-panel-close"
+					className="thread-menu"
+					type="button"
+					aria-label="关闭会话侧栏"
+					title="关闭会话侧栏"
+					onClick={onClose}
+				>
+					<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+						<path d="m6 6 12 12M18 6 6 18" />
+					</svg>
+				</button>
+			</div>
+
+			<div className="panel-scroll">
+				<div className="panel-heading">
+					<h2>会话</h2>
+					<button
+						type="button"
+						id="create-thread"
+						className="panel-action"
+						onClick={() => onOpenThreadDialog("create", "新建旁聊")}
+					>
+						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+							<path d="M12 5v14M5 12h14" />
+						</svg>
+						新建旁聊
+					</button>
+				</div>
+
+				<ul id="active-threads" className="thread-list">
+					{activeThreadRows.map((thread) => (
+						<li key={thread.id}>
+							<button
+								type="button"
+								className="thread-row"
+								data-thread-id={thread.id}
+								data-kind={thread.id === "main" ? "main" : "side"}
+								data-busy={thread.busy ? "true" : undefined}
+								aria-current={thread.id === currentId ? "true" : undefined}
+								title={thread.busy ? `${thread.title}（回复中）` : thread.title}
+								onClick={() => onSwitchThread(thread.id, thread.title)}
+							>
+								<span className="thread-row-title">{thread.title}</span>
+								{thread.busy && <span className="thread-row-busy">回复中</span>}
+							</button>
+						</li>
+					))}
+				</ul>
+
+				<div id="thread-actions" className="thread-actions">
+					<button
+						type="button"
+						id="continue-thread"
+						className="panel-action"
+						hidden={archived}
+						disabled={continueDisabled}
+						onClick={() => onOpenThreadDialog("continue", "延续到旁聊")}
+					>
+						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+							<path d="M5 5v5a5 5 0 0 0 5 5h9m-5-5 5 5-5 5" />
+						</svg>
+						延续到旁聊
+					</button>
+					<button
+						type="button"
+						id="rename-thread"
+						className="panel-action"
+						hidden={currentId === "main"}
+						onClick={() => onOpenThreadDialog("rename", "改名", currentTitle)}
+					>
+						改名
+					</button>
+					<button
+						type="button"
+						id="archive-thread"
+						className="panel-action"
+						hidden={currentId === "main" || archived}
+						onClick={onArchiveThread}
+					>
+						归档
+					</button>
+				</div>
+
+				<details id="archives" hidden={archivedThreadRows.length === 0}>
+					<summary>已归档 ({archivedThreadRows.length})</summary>
+					<ul id="archived-threads" className="thread-list">
+						{archivedThreadRows.map((thread) => (
+							<li key={thread.id}>
+								<button
+									type="button"
+									className="thread-row"
+									data-thread-id={thread.id}
+									data-kind="side"
+									aria-current={thread.id === currentId ? "true" : undefined}
+									title={thread.title}
+									onClick={() => onSwitchThread(thread.id, thread.title)}
+								>
+									<span className="thread-row-title">{thread.title}</span>
+								</button>
+							</li>
+						))}
+					</ul>
+				</details>
+
+				<output id="panel-notice" className="notice" hidden={!panelNotice}>
+					{panelNotice}
+				</output>
+			</div>
+
+			<ul className="panel-links">
+				<li>
+					<a className="panel-action goal-link" href="/goals">
+						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+							<circle cx="12" cy="12" r="8" />
+							<circle cx="12" cy="12" r="4" />
+							<path d="M12 11v2" />
+						</svg>
+						目标
+					</a>
+				</li>
+				<li>
+					<a className="panel-action memory-link" href="/memory">
+						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+							<path d="M5 4h14v16H5zM9 4v16m3-11h4m-4 4h4" />
+						</svg>
+						长期记忆
+					</a>
+				</li>
+				<li>
+					<button
+						type="button"
+						id="theme-toggle"
+						className="panel-action"
+						aria-label={`切换外观，当前：${themeLabel}`}
+						onClick={cycleTheme}
+					>
+						<svg
+							aria-hidden="true"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							strokeWidth="1.7"
+							strokeLinecap="round"
+							strokeLinejoin="round"
+						>
+							<circle cx="12" cy="12" r="4" />
+							<path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4" />
+						</svg>
+						外观：{themeLabel}
+					</button>
+				</li>
+				<li id="web-logout" hidden={!logoutVisible}>
+					<form
+						action={sessionPath("/logout")}
+						method="post"
+						onSubmit={() => {
+							const token = sessionToken();
+							if (!token) return;
+							try {
+								localStorage.setItem("assistant-session-changed", `logout:${token}`);
+							} catch {
+								// Ignore unavailable storage.
+							}
+						}}
+					>
+						<button type="submit" className="panel-action">
+							<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+								<path d="M10 5H5v14h5m2-7h8m-4-4 4 4-4 4" />
+							</svg>
+							退出登录
+						</button>
+					</form>
+				</li>
+			</ul>
+		</nav>
+	);
+}

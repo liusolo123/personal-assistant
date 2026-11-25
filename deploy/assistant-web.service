@@ -1,0 +1,30 @@
+[Unit]
+Description=Shared personal assistant web entrance
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=assistant-web
+Group=assistant-web
+WorkingDirectory=/opt/personal-assistant/current
+Environment=ASSISTANT_WEB_ORIGIN=https://chat.liusolo.top
+Environment=ASSISTANT_SHARED_AUTH_DB=/var/lib/assistant-web/auth.db
+Environment=ASSISTANT_SHARED_WEB_SOCKET=/run/assistant-isolation/public/http.sock
+Environment=ASSISTANT_PRIMARY_SOCKET=/run/assistant-isolation/primary/http.sock
+Environment=ASSISTANT_LXY_SOCKET=/run/assistant-isolation/lxy/http.sock
+ExecStartPre=/usr/bin/rm -f /run/assistant-isolation/public/http.sock
+ExecStart=/opt/personal-assistant/node/bin/node src/main-thread/shared-web-server.ts
+Restart=on-failure
+RestartSec=5s
+StateDirectory=assistant-web
+StateDirectoryMode=0700
+ReadWritePaths=/run/assistant-isolation/public
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

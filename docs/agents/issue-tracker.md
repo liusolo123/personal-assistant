@@ -2,6 +2,8 @@
 
 Issues and specs for this repo live as markdown files in `.scratch/`.
 
+Use the current design baseline in `AGENTS.md`. Legacy M0/M1 specs and tickets are superseded; exclude them from active issue searches and implementation queues regardless of their recorded status.
+
 ## Conventions
 
 - One feature per directory: `.scratch/<feature-slug>/`

@@ -1,5 +1,12 @@
 # Development Rules
 
+## Current Design Baseline
+
+- The personal assistant is designed from official Pi and decisions explicitly confirmed in the current design round after restoring Pi to its upstream version. Read `docs/adr/` and `docs/GLOSSARY.md` for those decisions and terms. `.scratch/conversation-threads/spec.md` is a review draft, not an approved implementation.
+- The old prototype, M0/M1 specs and tickets, architecture diagram, and visual mock are superseded, even if a legacy file says `ready-for-agent`. Do not treat them as requirements, migration or compatibility obligations, or design evidence. Existing code and tests describe the old prototype, not the new product. Do not carry forward features that the current round has not confirmed.
+- Treat the Pi checkout as a read-only reference. If integrating Pi, use official published packages, not imports from `../pi`, a local checkout, or an absolute path. Do not inherit dependency versions from the superseded plans.
+- Do not delete legacy files without the user's approval of an explicit deletion plan.
+
 ## Conversational Style
 
 - Keep answers short and concise.
@@ -16,10 +23,8 @@
 - Inline single-line helpers that have only one call site.
 - Use only erasable TypeScript syntax (Node strip-only mode): no parameter properties, `enum`, `namespace`/`module`, `import =`, `export =`.
 - No inline imports (`await import()`, `import("...")`); top-level imports only.
-- M0 has no runtime dependencies. M1 may add published `@earendil-works/*` packages; never import from `../pi`, a local checkout or an absolute path.
-- Do not modify the pi checkout. It is the local agent project, not this one.
 
-## Architecture
+## Existing Prototype Architecture (Not the Current Design)
 
 - The gateway binds loopback only. A non-loopback `HOST` needs `ASSISTANT_ALLOW_REMOTE=1`; M0 has no authentication.
 - The HTTP/SSE interface is the only test seam. Tests start a gateway on a temporary data directory and assert responses, event order and state after a restart.
@@ -28,7 +33,7 @@
 - The web shell is plain HTML/CSS/JS under `web/`; no frontend framework and no build step.
 - Runtime data belongs in `~/.pi/assistant` (or `ASSISTANT_DATA_DIR`), never in the repository.
 
-## Commands
+## Existing Prototype Commands
 
 - `npm test` runs `node --test`; browser tests skip without `CHROMIUM_BIN`.
 - `npm run check` runs Biome and `tsc --noEmit`.
@@ -37,7 +42,7 @@
 
 ## Issue Tracker
 
-Issues and specs are local markdown under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+Issues and specs are local markdown under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`. The legacy M0/M1 tickets are not an active backlog.
 
 ## Domain Docs
 

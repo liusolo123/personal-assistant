@@ -19,6 +19,16 @@
 		}
 	},
 	"files": {
-		"includes": ["src/**", "test/**", "scripts/**", "web/**", "*.json", "!package-lock.json"]
+		"includes": [
+			"src/**",
+			"test/**",
+			"scripts/**",
+			"web/**",
+			"!web/main-chat/dist",
+			"deploy/**/*.ts",
+			"vite.config.ts",
+			"*.json",
+			"!package-lock.json"
+		]
 	}
 }

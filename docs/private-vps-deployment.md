@@ -1,0 +1,364 @@
+# VPS 私有部署
+
+## 当前生产环境
+
+生产环境使用 [HTTPS 域名与共享登录入口](#19-同域名账号隔离上线)，不是 Tailscale。Nginx 负责 HTTPS，共享入口负责登录与分流。入口和后端之间使用受文件权限保护的本机套接字，不监听 `4173`。不要给站点添加绕过认证的反向代理。
+
+| 项目 | 当前值 |
+| --- | --- |
+| 网页入口 | `https://chat.liusolo.top/`（网页登录名 `assistant`、`lxy`） |
+| VPS 公网 IPv4 | `47.108.165.132` |
+| SSH | `ssh root@47.108.165.132`（使用已配置的 SSH 密钥） |
+| 应用监听 | `/run/assistant-isolation/` 下的本机套接字 |
+| 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
+| Node | `/opt/personal-assistant/node/bin/node` |
+| 发布链接 | `/opt/personal-assistant/current` |
+| 当前发布 | `/opt/personal-assistant/releases/20261125-web-polish-02` |
+| 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
+| Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
+
+本文不保存 SSH 私钥、网页登录密码或模型密钥。
+
+## 1. 准备发布内容
+
+前提：Linux VPS 使用 systemd；有部署账号和 `sudo`；Node `>=22.19.0` 和 npm 已在 VPS 安装，Node 位于系统级的 `/usr/local/bin` 或 `/usr/bin`。不要让服务依赖部署用户的 nvm 或 shell 配置。VPS 能访问所选模型的服务端点。
+
+需要指定模型时，用 systemd 服务覆盖配置设置 `ASSISTANT_MODEL=provider/model-id` 并重启。未设置时沿用 Pi 的选择；设置了未知模型或未配置该供应商的凭据时，启动报错，不静默选用其他模型。供应商是否开放该模型仍需发一条验收消息验证。
+
+在本地仓库根目录打包当前的主会话实现，包括尚未提交的源码。每次发布换一个未使用的 `release_id`（只用字母、数字、点、下划线和连字符）：
+
+```sh
+release_id=20261122-01
+bundle="${TMPDIR:-/tmp}/personal-assistant-$release_id.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$bundle" package.json package-lock.json src/main-thread web/main-chat deploy/personal-assistant.service
+tar -tzf "$bundle"
+```
+
+检查列表后，用 SCP 上传到已确认的 VPS 部署账号。不要上传仓库根目录、`node_modules`、本地数据、环境文件或模型凭据。以下操作均在 VPS 执行。
+
+## 2. 安装并启动
+
+首次创建专用非 root 账号和目录。运行用户能写数据，不能改发布代码；备份目录仅 root 可访问。
+
+```sh
+sudo useradd --system --user-group --home-dir /var/lib/personal-assistant --shell "$(command -v nologin)" personal-assistant
+sudo install -d -m 0755 -o root -g root /opt/personal-assistant/releases
+sudo install -d -m 0700 -o personal-assistant -g personal-assistant /var/lib/personal-assistant /var/lib/personal-assistant/pi
+sudo install -d -m 0700 -o root -g root /var/backups/personal-assistant
+```
+
+用部署账号安装依赖，不用 root 安装。下方假设发布包放在部署账号的家目录，每次用全新的暂存目录和发布目录。逐块执行，遇错先处理再继续。
+
+```sh
+release_id=20261122-01
+stage=$(mktemp -d)
+release="/opt/personal-assistant/releases/$release_id"
+tar -xzf "$HOME/personal-assistant-$release_id.tar.gz" -C "$stage" &&
+  (cd "$stage" && umask 022 && npm ci --omit=dev --ignore-scripts)
+```
+
+```sh
+sudo mkdir -m 0755 "$release" &&
+  sudo cp -R "$stage/." "$release/" &&
+  sudo chown -hR root:root "$release" &&
+  sudo chmod -R a+rX,go-w "$release"
+```
+
+在 VPS 上用服务账号新建 `auth.json`，保持权限 `0600`。只配置本次部署所用供应商，不复制整个本机 Pi 配置。模板如下，`provider-id` 和 `key` 的值由部署者在 VPS 上替换；自定义供应商的 `models.json` 放同一目录，也按凭据保护。不要把凭据放到聊天、命令参数、发布包或 Git 中。
+
+```sh
+sudo -u personal-assistant sh -c 'umask 077; exec vi "$1"' sh /var/lib/personal-assistant/pi/auth.json
+sudo chmod 0600 /var/lib/personal-assistant/pi/auth.json
+```
+
+```json
+{
+  "provider-id": { "type": "api_key", "key": "在 VPS 编辑器中填写" }
+}
+```
+
+启用开机启动。单元直接运行 `npm run start:main` 所用的 Node 入口，不启动旧原型。`current` 链接可切换，数据目录不随版本变化。
+
+```sh
+sudo ln -s "$release" /opt/personal-assistant/current.next &&
+  sudo mv -Tf /opt/personal-assistant/current.next /opt/personal-assistant/current &&
+  sudo install -m 0644 "$release/deploy/personal-assistant.service" /etc/systemd/system/personal-assistant.service &&
+  sudo systemd-analyze verify /etc/systemd/system/personal-assistant.service &&
+  sudo systemctl daemon-reload &&
+  sudo systemctl enable --now personal-assistant.service
+```
+
+```sh
+systemctl is-enabled personal-assistant.service
+systemctl is-active personal-assistant.service
+ps -o user:24=,group:24=,args= -p "$(systemctl show -p MainPID --value personal-assistant.service)"
+sudo ss -ltnp 'sport = :4173'
+curl --noproxy '*' -fsS http://127.0.0.1:4173/api/main
+```
+
+预期：`enabled`、`active`，进程用户和组都是 `personal-assistant`，4173 只列出 `127.0.0.1:4173`。空主会话返回 `threadId: "main"` 和空 `requests`；API 成功不代表真实模型已接通。
+
+## 3. 配置私有入口
+
+在 VPS 安装 Tailscale 并启动 `tailscaled`，用 `sudo tailscale up` 加入手机所用的私有网络（tailnet）。启用 MagicDNS 和 HTTPS。先在访问策略里只允许指定用户或设备访问此 VPS 的 TCP 443；检查默认全通规则和其他宽泛规则，因为增加一条窄规则不会覆盖已有的放行。保留其他服务所需权限，不盲目替换整个策略。可用专用 VPS 标签限定目标。该节点不要运行 Funnel，也不要给应用添加公网 DNS、代理或防火墙转发。
+
+确认 443 没有需要保留的 Serve/Funnel 配置。在 VPS 运行：
+
+```sh
+sudo systemctl enable --now tailscaled
+sudo tailscale serve --bg --https=443 http://127.0.0.1:4173
+tailscale serve status
+tailscale funnel status
+```
+
+使用 Serve 输出的 `https://…ts.net/` 地址，不是 VPS 公网 IP。检查状态显示此入口仅限 tailnet，没有公开发布。从已授权设备实时检查 SSE；连接建立后应立即看到 `event: snapshot`，随后每约 15 秒有心跳。快照含历史，不要把输出粘贴到工单。
+
+```sh
+curl -fsS -N 'https://<Serve 输出的主机名>/api/main/events'
+```
+
+## 4. 升级、日志与备份
+
+升级前先等当前回复完成并做同批备份。用新发布 ID 重做打包和依赖安装，保留上一版；停止服务再切换 `current` 并安装新单元，运行 `systemd-analyze verify`、`systemctl daemon-reload`，然后 `sudo systemctl start personal-assistant.service`。复查页面、历史和流式连接。回退时执行相同的停止、切换和启动流程；如版本间数据不兼容，改用升级前的整组备份，不能混配两批文件。
+
+```sh
+sudo systemctl restart personal-assistant.service
+sudo journalctl -u personal-assistant.service -n 100 --no-pager
+sudo journalctl -u personal-assistant.service -f
+```
+
+若日志报告 `main thread session file is missing` 或 `session identity does not match`，先停止服务，确认数据路径并找同批备份，不删除队列来强制生成空会话。修好后若触发过启动频率限制，先 `sudo systemctl reset-failed personal-assistant.service` 再启动。只读历史正常但新请求显示失败时，先检查所选供应商的认证和 VPS 出站连接；不要输出凭据文件。
+
+**一致备份：** `main-queue.db` 记录请求与会话身份，`main.jsonl` 记录对话。`threads.db`、`threads/`、`MEMORY.md`、`memory.db` 和保存共享目标及训练记录的 `goals.db` 都属于同一份状态。例如，若队列和对话复制时间不同，队列可能标记完成，但备份中的对话没有对应回复。等所有会话的回复和队列处理完，停服务后把状态目录一次打包；保留可能存在的 SQLite 辅助文件。未聊过的会话可以没有 `main.jsonl`，还未保存记忆时可以没有 `MEMORY.md`。整个 `pi/` 不进这份备份，模型配置和凭据用独立的受控渠道管理。
+
+```sh
+backup="/var/backups/personal-assistant/main-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+sudo systemctl stop personal-assistant.service &&
+  sudo sh -ec 'umask 077; tar --exclude=./pi --exclude="./web-auth.db*" -czf "$1.partial" -C /var/lib/personal-assistant .; tar -tzf "$1.partial"; mv -T "$1.partial" "$1"' sh "$backup"
+sudo systemctl start personal-assistant.service
+```
+
+备份失败时不要把 `.partial` 当作备份，确认失败原因并恢复服务。恢复前先停止服务并将当前数据目录整体移走保留，解包到新的空数据目录，不覆盖旧 SQLite 文件；为目录和文件恢复服务账号所有权与私有权限，再用独立来源还原 `pi/` 配置。启动后检查原主会话历史和日志。备份含聊天正文，不进仓库、不作为验收附件。
+
+## 5. 实机验收
+
+1. 在 VPS 验证开机启用、非 root 进程和回环监听。用浏览器网络面板确认页面、历史和 SSE 都来自私有地址，响应不含模型凭据；`/pi/auth.json` 和 `/pi/models.json` 返回 `404`。不导出带正文的网络日志。
+2. 用手机蜂窝网络，关闭 Tailscale 后确认私有地址打不开，并从非 tailnet 网络确认 VPS 公网地址没有暴露助理的 4173 或 HTTPS 服务。重新启用 Tailscale，确认私有地址可用。
+3. Mac 关机，在手机上发送一条验收消息，看到真实模型回复分段显示并完成。等回复结束后，从独立终端、VPS 控制台或手机 SSH 重启服务；手机重新打开同一地址，确认验收消息及回复仍在原主会话，且没有重复消息。
+4. 在工单 03 记录日期、系统和 Node 版本、进程及端口检查、非私有网络访问结果、真实模型流式和重启结果。不记录主机凭据或聊天正文。未做实机检查不得结单。
+
+## 6. 生产入口：HTTPS 域名加登录认证
+
+本节的 Basic Auth 安装命令用于原入口。当前入口使用表单登录，升级和回退按第 9 节操作。
+
+`chat.liusolo.top` 复用现有 Nginx 和证书，助理仍只监听 `127.0.0.1:4173`。此方案跳过第 3 节；域名可从公网访问，但页面、历史和流式接口都必须登录。域名配置和凭据工具在 `deploy/`，采用此方案时把这两个文件也加入发布包。此 VPS 的 Node 安装在 `/opt/personal-assistant/node`，不改变系统默认版本。
+
+在 VPS 的交互终端用 root 执行 `bash /opt/personal-assistant/current/deploy/configure-domain-access.sh`，输入新生成的 OpenCode Go 密钥和至少 20 字符的独立网页登录密码。脚本不回显值。模型凭据只写入服务账号的 `pi/auth.json`，Nginx 只保存网页登录密码的哈希。重启助理后，从回环地址验证真实模型回复完成，并收到多个 `delta` 事件，再动现有域名。
+
+切换前保存当前 `chat.liusolo.top` 站点配置及其启用链接。用 `deploy/chat.liusolo.top.nginx.conf` 替换这一个站点的配置，先 `nginx -t` 再 `systemctl reload nginx`。验证 HTTP 跳 HTTPS，匿名访问页面、历史和 SSE 都返回 `401`，登录后页面和 SSE 正常，模型配置路径返回 `404`。失败就还原站点配置，再测试并重载 Nginx。检查成功后再停止旧聊天后端和相关定时器，不删除数据或证书；记录曾停止的单元，回退时先恢复它们。
+
+当前部署使用 `opencode-go/deepseek-v4.1-flash`，配置在 `/etc/systemd/system/personal-assistant.service.d/20-model.conf`。旧站点配置仍在 `/etc/nginx/sites-available/chat-liusolo`。回退旧入口时，先 `systemctl enable --now chatgate.socket dsh-web.service dsh-web-love.service dsh-watchdog.timer`，再把 `sites-enabled/chat-liusolo` 链接指回旧站点配置，执行 `nginx -t` 和 `systemctl reload nginx`。不要删除两个服务的历史或凭据。
+
+安卓用蜂窝网络访问 `https://chat.liusolo.top/`，浏览器登录名为 `assistant`；先在无痕窗口拒绝登录，确认无法读取对话，再登录验证 Mac 关机后的真实流式回复和服务重启后的历史。用这些结果替换第 5 节的 tailnet 连通性检查，其他验收要求不变。
+
+## 7. 附件升级验收
+
+- 发布前保存当前 `current` 指向、站点配置和启用链接，并按第 4 节停服务备份。主会话和旁聊各自的 `main-queue.db` 保存附件元数据和未迁移的旧原件；新原件在各会话的 `attachment-originals/`。数据库、SQLite 辅助文件、JSONL、附件目录和工作区须同批备份。不要单独恢复数据库或只复制 JSONL。备份可能带回已删除的原件。
+- 域名入口使用 `client_max_body_size 20m`。浏览器逐个上传，应用另外限制单图 5 MiB、单文档 20 MiB、每条原件合计 50,000,000 字节；不需要把 Nginx 请求上限提高到 50 MB。测试并重载配置后，从未登录的客户端验证附件 `GET`、`PUT` 和 `DELETE` 都返回 `401`。
+- 用安卓实机和非敏感样本发送图片、PDF、DOCX、XLSX、PPTX 和 Markdown。要求真实模型读出图片中的标识、引用文档位置，说明扫描页未读取。重启后核对原件下载；删除一份测试原件后检查原回复不变，下载返回 `404`。不以本地假模型或窄屏测试替代线上验收。
+- 若发布后需要回退，先停止服务并保留升级后的整个状态目录，再恢复发布链接和同批升级前备份；验证恢复后的历史，再启动对外入口。不要把旧版本连接到已经写入附件消息的数据库并继续写入。
+
+### 2026-11-23 附件首版发布
+
+- 当次发布为 `/opt/personal-assistant/releases/20261123-attachments`，上一版保留在 `/opt/personal-assistant/releases/20261123-independent-goals-02`。
+- 回滚资料位于 `/var/backups/personal-assistant/attachments-20261123T114636Z/`：`state.tar.gz` 为停服备份，`state.sha256` 为已校验的摘要，`nginx-site.conf` 和 `nginx-enabled-link` 保存切换前的站点配置及链接。线上凭据目录 `pi/` 不在备份中，部署未修改线上凭据。
+- VPS 隔离实例使用当前线上模型，验证了 PNG 读图、PDF 第 1 页标识提取、第 2 页无文字提示、原件下载与删除。正式切换后会话快照一致，服务正常，应用仅监听回环；Nginx 配置检查通过，公网 HTTP 跳 HTTPS，匿名访问页面、SSE 及附件 `GET`、`PUT`、`DELETE` 均为 `401`。
+- 待验收：从安卓实机登录生产站点，发送各格式样本，复查服务重启后的原件下载与删除。
+
+### 2026-11-23 附件追问修复发布
+
+- 当次发布为 `/opt/personal-assistant/releases/20261123-attachment-followup`，上一版 `/opt/personal-assistant/releases/20261123-attachments` 保留。只替换了会话处理和请求存储两个源码文件，无数据库迁移；未修改 systemd 单元、Nginx 配置或生产凭据。
+- 本次停服备份位于 `/var/backups/personal-assistant/attachment-followup-20261123T122809Z/`。`state.tar.gz` 和 `state.sha256` 已校验，`previous-release` 记录原发布路径。归档保留会话数据库和历史，排除凭据目录 `pi/`。
+- 主会话与四个旁聊的快照摘要在切换前后完全一致。服务正常，应用仍只监听 `127.0.0.1:4173`；公网匿名访问附件接口的 `GET`、`PUT` 和 `DELETE` 均返回 `401`。
+- VPS 隔离实例使用生产所选模型和合成 Markdown 验证：上传单份附件并附言“这是我之前的运动记录”，紧接着发送“帮我分析”，回复正确引用文中的距离和耗时。未读取生产附件，也未向正式聊天写入测试消息。
+
+## 8. Pi 工作目录工具
+
+生产通过 systemd 的 `30-workspace-tools.conf` 设置 `ASSISTANT_WORKSPACE_TOOLS=1`，启用 `read`、`bash`、`edit`、`write`。这项配置以 Linux 的 `/usr/bin/bwrap` 和非特权用户命名空间为前提。每个会话的工作文件保存在 `/var/lib/personal-assistant/workspaces/<会话 ID>/`（主会话 ID 为 `main`），工具内部使用 `/workspace`。其他会话目录、应用状态和模型凭据不挂进工具进程；命令使用独立的网络空间，不能访问 VPS 服务或外网。仅当前任务选中的新附件，以只读文件出现在 `/workspace/attachments/<附件 ID>/<文件名>`，不挂载草稿或整个原件目录。
+
+### 2026-11-23 四个工具启用
+
+- 当次版本 `/opt/personal-assistant/releases/20261123-pi-workspace-tools`，上一版 `/opt/personal-assistant/releases/20261123-attachment-followup`。安装了 Ubuntu 的 `bubblewrap` 系统包，未修改 Nginx 或模型凭据。
+- 停服备份：`/var/backups/personal-assistant/pi-workspace-tools-20261123T132503Z/`。归档和摘要已校验，排除 `pi/`。切换前后主会话及四个旁聊的快照一致；服务正常，应用只监听 `127.0.0.1:4173`，公网匿名访问仍返回 `401`。
+- VPS 使用生产账号及同样的 systemd 限制，通过 Pi 会话实际调用四个工具，验证工作目录内的操作、外部路径及符号链接隔离，并检查网络空间与宿主机不同。未向生产聊天写入测试消息。
+- 回退时先停服，移走 `/etc/systemd/system/personal-assistant.service.d/30-workspace-tools.conf`，把 `current` 指回上一版，运行 `systemctl daemon-reload` 后启动。没有数据库迁移；保留 `workspaces/`，不要把旧备份覆盖到新数据上。
+
+### 2026-11-23 附件工作区与任务续接发布
+
+- 发布 `/opt/personal-assistant/releases/20261123-workspace-attachments`，保留上一版 `/opt/personal-assistant/releases/20261123-pi-workspace-tools`。本次未修改 Nginx、systemd 配置、模型选择或生产凭据。
+- 停服备份 `/var/backups/personal-assistant/workspace-attachments-20261123T135435Z/`。`state.tar.gz` 摘要已校验，归档排除 `pi/`。主会话和四个旁聊切换前后快照摘要一致；服务仅监听 `127.0.0.1:4173`，匿名附件 `GET`、`PUT`、`DELETE` 都返回 `401`。
+- VPS 隔离实例使用 `opencode-go/deepseek-v4.1-flash` 验证了先提任务后补传、先传后要求分析与记录，两种顺序均读取 Markdown 并写入对应的测试训练。另验证下载、删除和只读挂载，不在正式会话写测试消息。未做安卓实机验收。
+- 此版 SQLite 新增文件摘要字段，旧版仍能访问原有数据库原件，但不能正确识别或删除新落盘附件。发布后已接收新附件时，不得直接切旧版继续写，也不得用旧备份覆盖新状态。先保留升级后完整状态，再向前修复或做经过验证的数据转换。备份恢复须作为单独操作确认。
+
+## 9. 表单登录切换与回退
+
+账号仍为 `assistant`。「保持登录 30 天」默认不选中；选中后从登录起算 30 天，访问不会续期。不勾选时使用浏览器会话 Cookie，服务端最多保留 12 小时。退出只撤销当前浏览器的登录；换密码撤销全部网页登录。
+
+1. 暂存完整的新发布，保留 `current`、systemd 和 Nginx 不动。在 VPS 的 root 交互终端执行 `bash /opt/personal-assistant/releases/<发布 ID>/deploy/configure-web-login.sh`，输入两次网页登录密码。设置或修改密码时，密码至少 9 个字符，包含至少一个英文字母和一个数字。脚本不回显，也不修改模型凭据或 Basic Auth 文件。
+2. 等所有会话的回复和队列清空，记录当前发布路径并按第 4 节备份。另保存当前 Nginx 站点文件和启用链接；保留原 Basic Auth 凭据文件供回退。
+3. 保持 Nginx 的 Basic Auth 生效，安装暂存版的 `40-web-form-auth.conf` 到 `/etc/systemd/system/personal-assistant.service.d/`，切换 `current`，运行 `systemctl daemon-reload` 后启动。检查服务正常且仍只监听回环地址。直接访问回环 `/` 应跳转到 `/login`；`/login` 应返回 `200`；历史、流式连接和附件请求均应返回 `401`。
+4. 用暂存版的 `chat.liusolo.top.form.nginx.conf` 替换 `/etc/nginx/sites-available/personal-assistant-chat`，运行 `nginx -t` 后重载。验证公网 HTTP 跳 HTTPS，HTTPS 首页跳登录页，匿名 API、SSE 与附件请求返回 `401`，响应不含 Basic Auth 挑战。用户在浏览器验证登录、历史、刷新后保持登录和侧栏的退出按钮。
+
+换密码时，在 VPS 的 root 交互终端执行 `bash /opt/personal-assistant/current/deploy/configure-web-login.sh`。无需重启，不影响聊天数据。`web-auth.db` 及其 SQLite 辅助文件不进入聊天备份；不要从旧备份恢复它们，否则可能恢复已撤销的登录。恢复聊天状态时从当前受控来源配置密码，重新登录。
+
+回退时先还原 Basic Auth 站点配置、通过 `nginx -t` 并重载，验证匿名请求受到 Basic Auth 保护。再停止应用，移走 `40-web-form-auth.conf`，恢复 `current`，运行 `systemctl daemon-reload` 后启动。认证切换不迁移聊天数据库，不用旧备份覆盖新聊天状态。重新上线表单前应再次设置密码，避免恢复旧浏览器的登录。
+
+### 2026-11-23 表单登录上线
+
+- 当次发布为 `/opt/personal-assistant/releases/web-form-login-01`，上一版保留在 `/opt/personal-assistant/releases/20261123-workspace-attachments`。
+- 切换前的停服备份和 Nginx 配置保存在 `/var/backups/personal-assistant/web-form-login-20261123T155311Z-4DXq2D/`，归档摘要已校验；不包含模型凭据或网页登录数据库。
+- 已从外网验证 HTTP 跳转 HTTPS、首页跳转登录表单，且无 Basic Auth 挑战。匿名会话、目标、记忆、流式连接和附件接口返回 `401`。未向生产会话发送测试消息，登录后的实机验收由用户进行。
+
+## 10. 助理回复 Markdown 上线
+
+- 2026-11-24（北京时间）发布 `/opt/personal-assistant/releases/20261124-reply-markdown`，上一版为 `/opt/personal-assistant/releases/web-form-login-01`。只更新网页和静态资源路由，不改登录、Nginx、模型配置或聊天数据格式。刷新后既有助理回复也会排版。
+- 切换前确认 5 个会话队列没有待处理请求。停服备份保存在 `/var/backups/personal-assistant/reply-markdown-20261123T164315Z-rq7bPd/`，已校验摘要，排除 `pi/` 和 `web-auth.db` 及其辅助文件。
+- 在 VPS 上以服务账号验证新版本可提供网页、样式、渲染脚本及 Markdown 解析库；外网确认首页跳转登录表单、匿名会话及渲染资源仍拒绝访问。未向生产会话发送测试消息。
+- 回退时等回复结束，停止服务，将 `current` 指回上一版，再启动服务。不修改表单认证配置，也不从备份覆盖聊天数据或登录会话。
+
+## 11. AnySearch 发布与回退
+
+2026-11-24 生产切换至 `/opt/personal-assistant/releases/20261124-anysearch-01`，上一版 `/opt/personal-assistant/releases/20261124-reply-markdown` 保留。切换前停服备份 `/var/backups/personal-assistant/anysearch-20261124T061027Z-WhB8zP/`，摘要已校验，归档不含模型凭据或网页登录数据库。systemd 主单元、登录、Nginx 和聊天数据格式均未改动。
+
+1. VPS 已预置仅 root 可读写的 `/etc/personal-assistant/anysearch.env`（`0600`），以及默认关闭搜索的 `/etc/systemd/system/personal-assistant.service.d/50-anysearch.conf`。在本机终端运行下面一行，再在提示中粘贴密钥并回车。输入不回显；命令只写入密钥，不启用搜索、不重启。不要把实际值放在命令行、聊天、Git 或发布包内。
+
+   ```sh
+   ssh -t root@47.108.165.132 'IFS= read -rsp "AnySearch API key: " key || exit 1; printf "\n"; [[ $key =~ ^[A-Za-z0-9._~+/=-]+$ ]] || { echo "Invalid or empty key" >&2; exit 1; }; tmp=$(mktemp /etc/personal-assistant/.anysearch.XXXXXX) && printf "ANYSEARCH_API_KEY=%s\n" "$key" > "$tmp" && mv -Tf "$tmp" /etc/personal-assistant/anysearch.env && echo "AnySearch key saved"'
+   ```
+
+2. 等主会话与旁聊均空闲，按第 4 节停服并校验备份，记录当前链接。确认密钥文件已就绪后，将 `/etc/systemd/system/personal-assistant.service.d/50-anysearch.conf` 的开关改为 `1`，启用后的配置如下。将 `current` 原子切换到候选版本，重新加载 systemd 并启动服务。检查回环监听、匿名拒绝、已登录历史和流式连接。
+
+   ```ini
+   [Service]
+   EnvironmentFile=-/etc/personal-assistant/anysearch.env
+   Environment=ASSISTANT_WEB_SEARCH=1
+   ```
+
+3. 用所有者登录，在主会话和旁聊发送少量无私密信息的验收消息，覆盖普通网页、批量、垂类及「只查学术来源」和「优先查学术来源」。检查实际引用和 AnySearch 账户用量，只记录用量差值和调用结果。确认没有网页正文工具，检查搜索日志只有调用类型、耗时和错误类别。真实凭据和调用不进入自动化测试。
+4. **关闭搜索。** 等回复结束，将 `50-anysearch.conf` 的开关值改成 `0`，运行 `systemctl daemon-reload` 和 `systemctl restart personal-assistant.service`。确认搜索工具不再可用，验收消息不产生 AnySearch 调用，普通回复与历史仍可用。重新启用时恢复为 `1` 并重新加载、重启。
+5. **回退发布。** 等回复和队列清空，停止服务，把 `50-anysearch.conf` 移出 drop-in 目录，再将 `current` 指回上一版。运行 `systemctl daemon-reload` 并启动服务，复查登录、历史与流式回复。回退不覆盖聊天状态，也不改网页登录配置。
+
+2026-11-24 验收：主会话和旁聊共观察到 3 次普通网页子查询、1 次学术目录和 1 次学术查询，均成功；引用链接与工具结果一致。账单扣量待在 AnySearch 账户侧核对。随后在 `20261124-neoclassic-chat` 上关闭搜索，确认历史与普通回复可用且没有 AnySearch 调用，之后恢复开启。开关不控制工作区命令工具，也不提供全局断网。
+
+## 12. 新古典主义聊天界面上线
+
+- 2026-11-24（北京时间）发布 `/opt/personal-assistant/releases/20261124-neoclassic-chat`，基于当时运行的 `20261124-anysearch-01`。仅更新聊天页面、样式、字体和静态资源路由，未改数据格式、登录、Nginx、模型或 AnySearch 配置。
+- 切换前后核对了 5 个会话队列，均无待处理或进行中的请求。停服备份位于 `/var/backups/personal-assistant/neoclassic-chat-WOJWF07k/`，摘要已校验，不含 `pi/` 和 `web-auth.db` 及其辅助文件。
+- 已用服务账号验证新版页面、样式和字体可读取；公网 HTTPS 登录正常，且未登录请求不能读取聊天接口或新增资源。未在生产会话发送验收消息。
+- 若仅回退界面，等队列清空后停止服务，把 `current` 指回 `20261124-anysearch-01`，再启动服务。不覆盖数据，不改 AnySearch 的 drop-in 配置。
+
+## 13. AnySearch 网页正文读取上线
+
+- 2026-11-24（北京时间）发布 `/opt/personal-assistant/releases/20261124-anysearch-extract-01`。仅更新 AnySearch 客户端、搜索工具和会话上下文处理；保留界面、登录、密钥和搜索开关配置。不迁移数据。
+- 切换前后核对 6 个会话队列，均无待处理或进行中的请求。停服备份 `/var/backups/personal-assistant/anysearch-extract-20261124T065811Z-XH6LEE/` 已校验，归档不含 `pi/` 或网页登录数据库。
+- 本地 16 条搜索测试通过。候选版在 VPS 上以服务账号调用真实 AnySearch 提取公开文档，约 1.9 秒得到正文并按上限截断。切换后公网登录页为 `200`、匿名 API 为 `401`，助理只监听回环地址，AnySearch 仍开启。未向生产聊天写入测试消息。
+- 回退正文读取时，等队列空闲、停止服务，将 `current` 指回 `/opt/personal-assistant/releases/20261124-neoclassic-chat` 后启动。不覆盖聊天状态，也不改 AnySearch 开关；回退后仍能搜索摘要。
+
+## 14. 公开网页直读上线
+
+- 2026-11-24（北京时间）发布 `/opt/personal-assistant/releases/20261124-anysearch-direct-read-01`。只替换搜索工具文件，允许直接提交公开网页链接，不再要求链接来自当前消息的搜索结果。没有修改配置、依赖或数据格式。
+- 候选版在 VPS 上以服务账号直接调用 `read_web_page`，未先搜索，约 1.5 秒从 AnySearch 取得正文。正文按上限截断，工具返回值只有回执。没有向生产聊天写入测试消息。
+- 停服前后核对 6 个队列均空闲；备份 `/var/backups/personal-assistant/anysearch-direct-read-20261124T070852Z-1LMUbF4f/` 已校验。新版服务正常运行，仍仅监听回环地址，HTTPS 登录页返回 `200`，未登录的聊天 API 返回 `401`。
+- 回退时等队列空闲，停止服务，把 `current` 指回 `/opt/personal-assistant/releases/20261124-anysearch-extract-01` 后启动。不还原数据或修改 AnySearch 配置；回退后正文读取重新限定为本条消息的搜索结果。
+
+## 15. AnySearch 搜索时限与诊断上线
+
+- 2026-11-24（北京时间）发布 `/opt/personal-assistant/releases/20261124-anysearch-timeout-01`。普通、批量和垂类的单条请求及目录查询均改为最多等待 30 秒；正文提取仍为 35 秒。超时日志注明是本地等待到期，还是 AnySearch 返回 HTTP 408 或 504，不记录查询词、链接、响应内容或凭据。
+- 本地检查和 16 项定向测试通过。VPS 候选版在模拟服务延迟约 9 秒后成功取得搜索结果，真实 AnySearch 返回 5 条结果。未发生产聊天测试消息。上线后服务正常，登录页返回 `200`，匿名聊天 API 返回 `401`。
+- 切换前 6 个队列均空闲；停服备份 `/var/backups/personal-assistant/anysearch-timeout-20261124T072030Z-3V9szhPA/` 已校验。回退时等队列空闲，停止服务，把 `current` 指回 `/opt/personal-assistant/releases/20261124-anysearch-direct-read-01` 后启动，不还原数据或修改 AnySearch 配置。
+
+## 16. 白蓝聊天界面上线
+
+- 2026-11-24（北京时间）发布 `/opt/personal-assistant/releases/20261124-apple-blue-chat`。基于 `20261124-anysearch-timeout-01`，只替换聊天页面和聊天专用样式，不改共享样式、应用逻辑、配置或数据格式。
+- 切换前和停服后均确认 6 个会话队列空闲。备份 `/var/backups/personal-assistant/apple-blue-chat-FKogmLZw/` 已校验，归档不含 `pi/` 或网页登录数据库。
+- 已验证新版页面和样式可由服务账号读取。公网登录页返回 `200`，匿名聊天接口和新版样式返回 `401`。本地静态检查及 8 项相关测试通过，未登录生产站点或发送验收消息。
+- 回退时等队列空闲，停止服务，把 `current` 指回 `/opt/personal-assistant/releases/20261124-anysearch-timeout-01` 后启动。不还原数据或修改配置。
+
+## 17. 目标与记忆白蓝界面上线
+
+- 2026-11-24（北京时间）发布 `/opt/personal-assistant/releases/20261124-apple-blue-management`。基于 `20261124-apple-blue-chat`，只更新目标和记忆页面、样式及静态资源路由，不改聊天界面、应用配置或数据格式。
+- 停服前后 6 个会话队列均空闲；备份 `/var/backups/personal-assistant/apple-blue-management-eoYpImCA/` 已校验，归档不含模型凭据或网页登录数据库。
+- 已用服务账号验证候选版页面和样式可读取。上线后服务仅监听回环地址，公网目标和记忆入口按预期跳转至登录页，匿名样式请求返回 `401`。未登录生产站点或写入测试数据。
+- 回退时等队列空闲，停止服务，把 `current` 指回 `/opt/personal-assistant/releases/20261124-apple-blue-chat` 后启动。不还原数据或修改配置。
+
+## 18. 对话模型维护长期记忆上线
+
+- 2026-11-24（北京时间）发布 `/opt/personal-assistant/releases/20261124-model-memory-01`。基于 `20261124-apple-blue-management`，仅替换记忆、会话接入和管理页相关文件；未修改模型选择、依赖、systemd、Nginx、登录或搜索配置。
+- 本地 `npm run check` 与 14 项记忆测试通过。VPS 隔离实例使用 `opencode-go/deepseek-v4.1-flash`，验证主会话和旁聊无需说「记住」即可自动写入、更正原条目、两次独立迹象形成推测、明确引用前文、个人事实无需二次确认、短期信息和合成凭据不写入，以及忘记后旧消息不重建记忆。未向生产会话发送验收消息。
+- 切换前后均核对停服边界上的 6 个会话队列为空。停服备份 `/var/backups/personal-assistant/model-memory-20261124-2hmO347T/` 已校验，排除模型凭据及网页登录数据库。上线后服务正常，只监听 `127.0.0.1:4173`；公网登录页返回 `200`，匿名记忆接口返回 `401`。
+- 如需回退，等队列空闲，停止服务，把 `current` 指回 `/opt/personal-assistant/releases/20261124-apple-blue-management` 后启动。保留当前数据，不用旧备份覆盖上线后的聊天或记忆。
+
+## 19. 同域名账号隔离上线
+
+- 2026-11-24（北京时间）发布 `20261124-isolated-accounts-01`。`assistant` 的原密码校验值不变，旧网页登录已撤销，须重新登录一次。`lxy` 从空白开始，使用相同的模型与搜索功能、供应商凭据和额度。
+- 原实例 6 个队列在切换前和停服后均为空。停服备份 `/var/backups/personal-assistant/isolated-accounts-gI97ce/assistant-data.tar.gz` 已校验，不包含模型凭据或网页登录数据库。验收确认原主会话历史仍可由原实例读取；公网 `lxy` 登录、空白主会话、目标、记忆、实时连接和退出均正常。未向生产聊天发送验收消息。
+- 两个临时实例在同机各处理 10 MiB 附件并完成模拟回复，最低可用内存约 318 MiB，未使用交换空间或触发内存限制。`lxy` 的内存上限为 352 MiB，不使用交换空间；这不是所有附件或工作区负载的容量保证。
+
+在 VPS root 终端执行以下命令。换密时输入两次，不回显；只撤销 `lxy` 的网页登录。停用会撤销该账号的登录并停止实例，不删除其数据。
+
+```sh
+bash /opt/personal-assistant/current/deploy/configure-shared-web-login.sh lxy
+bash /opt/personal-assistant/current/deploy/set-lxy-access.sh disable
+bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
+```
+
+如果共用入口必须回退，先等队列清空并停用 `lxy`，停掉 `assistant-web.service` 和原实例，将 `current` 指回 `20261124-model-memory-01`，移出原实例的 `60-private-backend.conf`，恢复站点启用链接指向 `personal-assistant-chat`。重新加载 systemd、启动原实例，通过 `nginx -t` 后重载 Nginx。不要覆盖任一用户的数据或恢复旧认证库。
+
+## 20. 记忆条目分类与跨会话推测上线
+
+- 2026-11-25（北京时间）发布 `/opt/personal-assistant/releases/20261125-memory-entry-kinds-01`，上一版 `/opt/personal-assistant/releases/20261124-isolated-accounts-01` 保留。未修改依赖、systemd 单元、Nginx 配置、登录或搜索配置。
+- 本地 `npm run check` 与 31 项定向测试（含 Chromium 浏览器测试）通过，补齐了 `test/shared-web.test.ts` 的两节格式保存用例。
+- VPS 隔离临时目录使用生产模型 `opencode-go/deepseek-v4.1-flash` 运行 `scripts/memory-eval.ts` 共 3 轮（18 场景/轮）：通过 `18/18`、`17/18`、`16/18`（均值 `17.0/18`），应记召回 `10/10`、`9/10`、`9/10`（均值 `93.3%`），禁写检查 `0/42` 违规，无重复 `3/3`。未向生产会话或正式记忆写入验收数据。
+- 切换前与停服后均核对 `assistant`（6 个队列）和 `lxy`（1 个队列）空闲。停服备份位于 `/var/backups/personal-assistant/memory-entry-kinds-20261125T051517Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz` 与已校验的 `state.sha256`，排除 `pi/` 和 `web-auth.db*`）。
+- 上线后 3 个服务均正常监听本机套接字，`/var/lib/personal-assistant/MEMORY.md` 已自动迁移为「用户陈述 / 推测」两节；公网 `/`、`/memory`、`/goals` 跳转登录（`303`），`/login` 返回 `200`，匿名 `/api/memory`、`/api/goals`、`/api/main` 与 `/memory.js` 返回 `401`。
+- 如需回退，等两账号队列均空闲，停掉 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261124-isolated-accounts-01` 后重启。若需还原迁移前的旧格式 `MEMORY.md` 与 `memory.db`，请从升级前同批备份恢复且不要混配两批状态文件。
+
+## 21. 目标与长期记忆管理页 React 重构上线
+
+- 2026-11-25（北京时间）发布 `/opt/personal-assistant/releases/20261125-management-ui-react-01`，上一版 `/opt/personal-assistant/releases/20261125-memory-entry-kinds-01` 保留。管理页 `/goals` 与 `/memory` 改为本地 React + Vite 构建的静态产物（`web/main-chat/dist/`），后端仅新增目标参考资料删除接口（`POST /api/goals/:id/materials/delete`）；VPS 不安装构建依赖，未改动 systemd、Nginx、登录或聊天页。
+- 本地 `npm run build:web`、`npm run check`（Biome + 后端与前端 TypeScript 检查）以及 32 项测试（含 375px 与 1280px Chromium 端到端用例、0 控制台错误）全部通过。
+- 切换前与停服后确认两账号队列空闲，停服备份位于 `/var/backups/personal-assistant/management-ui-react-20261125T073724Z/`（双账号归档与 `state.sha256` 已校验，排除 `pi/` 和 `web-auth.db*`）。
+- 上线后 3 个服务均为 `active`；公网 `/`、`/goals`、`/memory` 跳转登录（`303`），`/login` 返回 `200`，匿名 `/api/goals`、`/api/memory` 与构建产物 `/assets/*.js` 返回 `401`。
+- 如需回退，等两账号队列空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261125-memory-entry-kinds-01` 后重启，不覆盖数据目录。
+
+## 22. 主聊天页 React 重构与全站统一上线
+
+- 2026-11-25（北京时间）发布 `/opt/personal-assistant/releases/20261125-chat-ui-react-01`，上一版 `/opt/personal-assistant/releases/20261125-management-ui-react-01` 保留。`/` 主聊天页迁入与 `/goals`、`/memory` 共用的 React + Vite 多页前端工程，后端接口零改动，移除了旧新古典装饰及已废弃的手写静态源码与旧路由（保留 `login.html`、`login.css`、`web-session.js` 和 `dist/`）。
+- 本地 `npm run build:web`、`npm run check`（Biome + 前后端 TypeScript 检查）以及全套 70 项测试（`main-thread`、`reply-markdown`、`goal`、`memory`、`shared-web`、`web-auth`，含 375px / 390px / 1280px Chromium 端到端用例，0 失败、0 跳过、0 控制台错误）全部通过。
+- 切换前与停服后均确认双账号队列空闲；停服备份位于 `/var/backups/personal-assistant/chat-ui-react-20261125T110023Z/`（双账号归档与 `state.sha256` 已校验，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 3 个服务均为 `active`；公网 `/`、`/goals`、`/memory` 返回 `303` 跳登录，`/login` 返回 `200`，匿名 API 与 `/assets/index-*.js` 返回 `401`。
+- 如需回退，等两账号队列空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261125-management-ui-react-01` 后重启，不覆盖数据目录。
+
+## 23. 核心稳定性、前缀缓存与失败恢复上线
+
+- 2026-11-25（北京时间）发布 `/opt/personal-assistant/releases/20261125-core-reliability-01`，上一版 `/opt/personal-assistant/releases/20261125-chat-ui-react-01` 保留。本版一次性交付 [ADR 0020](adr/0020-ephemeral-turn-context.md)–[0022](adr/0022-failure-diagnostics-and-manual-resend.md) 的三项核心优化：动态上下文临时附着与记忆短句柄、对话历史分页（30 条 / 128 KB 窗口、SSE 写缓冲 1 MB）与旁聊按需加载及空闲回收（空闲 10 分钟或最多 3 个常驻旁聊）、失败脱敏诊断与手动重新发送（含附件原件独立克隆）。未修改依赖、systemd 单元、Nginx、登录、模型选择或搜索配置；`requests` 表增量追加可空 `error_code` 与 `error_summary` 列。
+- 本地 `npm run build:web`、`npm run check` 以及 90 项回归测试（含 66 项 `main-thread`/`memory`/`goal`/`attachment-store` 含 Chrome 实机端到端用例，以及 24 项 `shared-web`/`web-auth`/`web-search`/`workspace-tools`/`reply-markdown` 用例）全部通过，0 失败。
+- 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（1 个队列）全部空闲；停服备份位于 `/var/backups/personal-assistant/core-reliability-20261125T125704Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 `personal-assistant.service`、`personal-assistant-lxy.service` 与 `assistant-web.service` 均为 `active`，各按对应非 root 账号运行；主会话本机套接字快照返回分页结构且历史完整（`assistant` 24 条、`lxy` 1 条），6 个旁聊中空闲旁聊未在启动时全量加载；公网 `/`、`/goals`、`/memory` 返回 `303` 跳登录，`/login` 返回 `200`，匿名 `/api/main`、`/api/memory`、`/api/goals`、`/assets/index-k1izG6Ff.js` 及 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261125-chat-ui-react-01` 后重启（新增列为可空字段，不覆盖数据目录）。
+
+## 24. Web 界面打磨与前端模块化上线
+
+- 2026-11-25（北京时间）发布 `/opt/personal-assistant/releases/20261125-web-polish-01`，上一版 `/opt/personal-assistant/releases/20261125-core-reliability-01` 保留。本版修复失败横幅未定义 `--danger` 样式变量，将 `/login` 统一至全站白蓝设计体系，新增跟随系统/浅色/深色外观切换、当前旁聊持久化、剪贴板粘贴截图与工作区拖拽上传、输入框高度自适应兜底、SSE 工具执行状态与侧栏并发「回复中」标签、代码块语言标签、长期记忆一键确认推测（`POST /api/memory/confirm`）及目标训练记录编辑与删除（`POST /api/goals/workouts/:id/edit`、`/delete`），并将主聊天前端拆分为独立模块。`side_threads` 表增量追加默认值为 `0` 的 `updated_at` 列以支持活跃排序；未修改依赖、systemd 单元、Nginx、登录凭据、模型选择或搜索配置。
+- 本地 `npm run build:web`、`npm run check` 及 79 项后端与 Chromium 端到端回归测试（`reply-markdown`、`web-auth`、`shared-web`、`memory`、`goal`、`main-thread`）全部通过，0 失败、0 跳过、0 控制台错误。
+- 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（1 个队列）全部空闲；停服备份位于 `/var/backups/personal-assistant/web-polish-20261125T133203Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 `personal-assistant.service`、`personal-assistant-lxy.service` 与 `assistant-web.service` 均为 `active` 且按各自非 root 账号运行，近 2 分钟无错误日志；本机套接字确认会话数量与主会话历史完整（`assistant` 7 个会话 / 主会话 25 条，`lxy` 1 个会话 / 主会话 1 条）；公网 `/`、`/goals`、`/memory` 返回 `303` 跳登录，`/login` 与 `/login.css` 返回 `200`（已生效新版白蓝登录样式），匿名 `/api/main`、`/api/memory`、`/api/memory/confirm`、`/api/goals`、`/assets/index-BVn07_bO.js` 及 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261125-core-reliability-01` 后重启（新增 `updated_at` 列不影响旧版读取，不覆盖数据目录）。
+
+## 25. 输入框聚焦框与移动端侧栏兼容修复上线
+
+- 2026-11-25（北京时间）发布 `/opt/personal-assistant/releases/20261125-web-polish-02`，上一版 `/opt/personal-assistant/releases/20261125-web-polish-01` 保留。本版仅更新前端构建产物与样式：移除 `#message` 聚焦时的内部直角蓝框（由外层圆角 `#composer:focus-within` 统一呈现聚焦环）；将 [chat.css](../web/app/chat/chat.css) 的 `@media (width < 760px)` 改为经典 `@media (max-width: 759px)`，在 [vite.config.ts](../vite.config.ts) 设定 `build.cssTarget: ["chrome87", "safari14", "firefox78"]` 禁止打包输出 Media Queries Level 4 范围语法，并为 `.chat-shell[data-drawer="true"]` 增加 JS 状态双保险浮层抽屉样式，防止国产 Android 浏览器内核打开侧栏时挤压右侧聊天区与输入框。后端、数据格式、依赖、systemd 与 Nginx 均未改动。
+- 本地 `npm run build:web`、`npm run check`（0 错误 0 警告）、构建产物零范围媒体查询核查以及 4 项手机/桌面 Chromium 回归用例全部通过。
+- 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（1 个队列）全部空闲；停服备份位于 `/var/backups/personal-assistant/web-polish-02-20261125T143626Z/`（双账号归档、`previous-release` 与 `state.sha256` 均已校验，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 3 个服务均为 `active` 且无错误日志；公网 `/`、`/goals`、`/memory` 返回 `303` 跳登录，`/login` 返回 `200`，匿名 `/api/main` 与新版静态资源 `/assets/index-7HrZ0oft.js`、`/assets/index-BlaH8m49.css` 返回 `401`。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261125-web-polish-01` 后重启，不覆盖数据目录。

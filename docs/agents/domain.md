@@ -2,6 +2,8 @@
 
 How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
+Apply the current design baseline stated in `AGENTS.md`. Superseded specs, diagrams, mocks, and prototype behavior do not define the new product.
+
 ## Before exploring, read these
 
 - **`GLOSSARY-MAP.md`** at the repo root: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
@@ -19,8 +21,6 @@ Multi-context repo (presence of `GLOSSARY-MAP.md` at the root):
 ├── GLOSSARY-MAP.md
 ├── docs/
 │   ├── GLOSSARY.md
-│   ├── architecture.html
-│   ├── pwa-mock.html
 │   ├── agents/
 │   └── adr/                           ← context-specific decisions
 ├── src/
