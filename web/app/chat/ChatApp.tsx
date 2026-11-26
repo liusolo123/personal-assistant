@@ -48,7 +48,7 @@ import type {
 
 export type ChatCommands = {
 	openThreadDialog: (action: "create" | "continue" | "rename", title: string, initial?: string) => void;
-	archiveThread: () => void;
+	archiveThread: (threadId?: string) => void;
 	switchThread: (id: string, title?: string) => void;
 };
 
@@ -1039,12 +1039,12 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 		}
 	}
 
-	async function handleManageThread(action: "archive" | "restore") {
+	async function handleManageThread(action: "archive" | "restore", threadId = currentId) {
 		const selected = selectionRef.current;
 		if (action === "archive") setPanelNotice("");
 		else setNotice("");
 		try {
-			await changeThread(`${threadApiPath(currentId)}/${action}`);
+			await changeThread(`${threadApiPath(threadId)}/${action}`);
 			if (action === "archive" && selected === selectionRef.current) onDismissDrawer();
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : "操作失败，请重试。";
@@ -1260,7 +1260,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 
 	commandsRef.current = {
 		openThreadDialog,
-		archiveThread: () => void handleManageThread("archive"),
+		archiveThread: (threadId) => void handleManageThread("archive", threadId),
 		switchThread,
 	};
 

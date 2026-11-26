@@ -198,8 +198,8 @@ test(
 		const [tables, codeScrolls, pageFits] = await layout();
 		assert.equal(tables[0], false);
 		assert.ok(codeScrolls && pageFits);
-		await browser.waitFor(`document.querySelector('[data-thread-id="side"]')`, 5000, "side thread entry");
-		await browser.evaluate(`document.querySelector('[data-thread-id="side"]').click()`);
+		await browser.waitFor(`document.querySelector('.thread-row[data-thread-id="side"]')`, 5000, "side thread entry");
+		await browser.evaluate(`document.querySelector('.thread-row[data-thread-id="side"]').click()`);
 		await browser.waitFor(
 			`document.querySelector('.reply-markdown h2')?.textContent === '旁聊标题'`,
 			5000,

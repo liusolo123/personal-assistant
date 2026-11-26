@@ -11,8 +11,6 @@ type SidebarProps = {
 	panelCloseRef: RefObject<HTMLButtonElement | null>;
 	threads: ThreadRow[];
 	currentId: string;
-	currentTitle: string;
-	archived: boolean;
 	continueDisabled: boolean;
 	panelNotice: string;
 	logoutVisible: boolean;
@@ -20,8 +18,13 @@ type SidebarProps = {
 	onClose: () => void;
 	onNavigate: (view: "goals" | "memory" | "admin") => void;
 	onSwitchThread: (id: string, title?: string) => void;
-	onOpenThreadDialog: (action: "create" | "continue" | "rename", title: string, initial?: string) => void;
-	onArchiveThread: () => void;
+	onOpenThreadDialog: (
+		action: "create" | "continue" | "rename",
+		title: string,
+		initial?: string,
+		thread?: ThreadRow,
+	) => void;
+	onArchiveThread: (thread: ThreadRow) => void;
 };
 
 export function Sidebar({
@@ -30,8 +33,6 @@ export function Sidebar({
 	panelCloseRef,
 	threads,
 	currentId,
-	currentTitle,
-	archived,
 	continueDisabled,
 	panelNotice,
 	logoutVisible,
@@ -51,6 +52,66 @@ export function Sidebar({
 		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
 		event.preventDefault();
 		onNavigate(target);
+	}
+
+	function renderAction(thread: ThreadRow, action: "continue" | "rename" | "archive") {
+		const label = action === "continue" ? "延续到旁聊" : action === "rename" ? "改名" : "归档";
+		return (
+			<button
+				type="button"
+				className="thread-action"
+				data-action={action}
+				data-thread-id={thread.id}
+				data-danger={action === "archive" ? "true" : undefined}
+				aria-label={`${label}：${thread.title}`}
+				title={label}
+				disabled={action === "continue" && thread.id === currentId && continueDisabled}
+				onClick={() => {
+					if (action === "archive") onArchiveThread(thread);
+					else onOpenThreadDialog(action, label, action === "rename" ? thread.title : undefined, thread);
+				}}
+			>
+				{action === "continue" && (
+					<svg
+						aria-hidden="true"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						strokeWidth="1.7"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					>
+						<path d="M5 5v5a5 5 0 0 0 5 5h9m-5-5 5 5-5 5" />
+					</svg>
+				)}
+				{action === "rename" && (
+					<svg
+						aria-hidden="true"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						strokeWidth="1.7"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					>
+						<path d="m14.5 5.5 4 4M4 20l3.5-.8L19 7.7a1.4 1.4 0 0 0 0-2L16.3 4a1.4 1.4 0 0 0-2 0L4 14.5V20Z" />
+					</svg>
+				)}
+				{action === "archive" && (
+					<svg
+						aria-hidden="true"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						strokeWidth="1.7"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					>
+						<path d="M4 7h16v13H4zM3 3h18v4H3zm6 8h6" />
+					</svg>
+				)}
+			</button>
+		);
 	}
 
 	return (
@@ -102,58 +163,44 @@ export function Sidebar({
 				</div>
 
 				<ul id="active-threads" className="thread-list">
-					{activeThreadRows.map((thread) => (
-						<li key={thread.id}>
-							<button
-								type="button"
-								className="thread-row"
-								data-thread-id={thread.id}
-								data-kind={thread.id === "main" ? "main" : "side"}
-								data-busy={thread.busy ? "true" : undefined}
-								aria-current={isChat && thread.id === currentId ? "true" : undefined}
-								title={thread.busy ? `${thread.title}（回复中）` : thread.title}
-								onClick={() => onSwitchThread(thread.id, thread.title)}
-							>
-								<span className="thread-row-title">{thread.title}</span>
-								{thread.busy && <span className="thread-row-busy">回复中</span>}
-							</button>
-						</li>
-					))}
+					{activeThreadRows.map((thread) => {
+						const selected = isChat && thread.id === currentId;
+						return (
+							<li key={thread.id}>
+								<div
+									className="thread-row-shell"
+									data-thread-id={thread.id}
+									data-current={selected ? "true" : undefined}
+								>
+									<button
+										type="button"
+										className="thread-row"
+										data-thread-id={thread.id}
+										data-kind={thread.id === "main" ? "main" : "side"}
+										data-busy={thread.busy ? "true" : undefined}
+										aria-current={selected ? "true" : undefined}
+										title={thread.busy ? `${thread.title}（回复中）` : thread.title}
+										onClick={() => onSwitchThread(thread.id, thread.title)}
+									>
+										<span className="thread-row-title">{thread.title}</span>
+										{thread.busy && <span className="thread-row-busy">回复中</span>}
+									</button>
+									{isChat && (
+										<div className="thread-item-actions">
+											{renderAction(thread, "continue")}
+											{thread.id !== "main" && (
+												<>
+													{renderAction(thread, "rename")}
+													{renderAction(thread, "archive")}
+												</>
+											)}
+										</div>
+									)}
+								</div>
+							</li>
+						);
+					})}
 				</ul>
-
-				<div id="thread-actions" className="thread-actions" hidden={!isChat}>
-					<button
-						type="button"
-						id="continue-thread"
-						className="panel-action"
-						hidden={archived}
-						disabled={continueDisabled}
-						onClick={() => onOpenThreadDialog("continue", "延续到旁聊")}
-					>
-						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-							<path d="M5 5v5a5 5 0 0 0 5 5h9m-5-5 5 5-5 5" />
-						</svg>
-						延续到旁聊
-					</button>
-					<button
-						type="button"
-						id="rename-thread"
-						className="panel-action"
-						hidden={currentId === "main"}
-						onClick={() => onOpenThreadDialog("rename", "改名", currentTitle)}
-					>
-						改名
-					</button>
-					<button
-						type="button"
-						id="archive-thread"
-						className="panel-action"
-						hidden={currentId === "main" || archived}
-						onClick={onArchiveThread}
-					>
-						归档
-					</button>
-				</div>
 
 				<details id="archives" hidden={archivedThreadRows.length === 0}>
 					<summary>已归档 ({archivedThreadRows.length})</summary>

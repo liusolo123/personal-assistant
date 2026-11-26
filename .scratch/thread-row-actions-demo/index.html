@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="color-scheme" content="light dark" />
+		<title>会话行操作 Demo | 个人助理</title>
+		<style>
+			:root {
+				color-scheme: light dark;
+				--paper: #fff;
+				--surface: #f5f9ff;
+				--ink: #202734;
+				--muted: #505d70;
+				--line: #d7e3f0;
+				--accent: #4f78a6;
+				--input-line: #7b8ea6;
+				--tint: #e5f0ff;
+				--focus: #2e63a0;
+				--action: #1262ca;
+				--action-ink: #fff;
+				--sidebar: #f6f8fc;
+				--warning: #b3382c;
+				--elevation: 0 8px 28px rgb(31 57 90 / 18%);
+				font: 16px / 1.6 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+				background: var(--paper);
+				color: var(--ink);
+				-webkit-text-size-adjust: 100%;
+			}
+
+			:root[data-theme="light"] {
+				color-scheme: light;
+			}
+
+			:root[data-theme="dark"] {
+				color-scheme: dark;
+				--paper: #161a21;
+				--surface: #1d242e;
+				--ink: #edf2f8;
+				--muted: #aab8cb;
+				--line: #303c4c;
+				--accent: #8eb9e8;
+				--input-line: #7187a2;
+				--tint: #253951;
+				--focus: #a1caff;
+				--action: #8dc2ff;
+				--action-ink: #102441;
+				--sidebar: #12161d;
+				--warning: #ff9c8e;
+				--elevation: 0 8px 28px rgb(0 0 0 / 52%);
+			}
+
+			@media (prefers-color-scheme: dark) {
+				:root:not([data-theme="light"]) {
+					color-scheme: dark;
+					--paper: #161a21;
+					--surface: #1d242e;
+					--ink: #edf2f8;
+					--muted: #aab8cb;
+					--line: #303c4c;
+					--accent: #8eb9e8;
+					--input-line: #7187a2;
+					--tint: #253951;
+					--focus: #a1caff;
+					--action: #8dc2ff;
+					--action-ink: #102441;
+					--sidebar: #12161d;
+					--warning: #ff9c8e;
+					--elevation: 0 8px 28px rgb(0 0 0 / 52%);
+				}
+			}
+
+			*,
+			*::before,
+			*::after {
+				box-sizing: border-box;
+			}
+
+			[hidden] {
+				display: none !important;
+			}
+
+			body {
+				margin: 0;
+				min-height: 100vh;
+				background: var(--paper);
+				color: var(--ink);
+			}
+
+			button,
+			input {
+				font: inherit;
+				color: inherit;
+			}
+
+			button {
+				cursor: pointer;
+				touch-action: manipulation;
+				user-select: none;
+				-webkit-tap-highlight-color: transparent;
+			}
+
+			button:disabled {
+				cursor: default;
+				opacity: 0.52;
+			}
+
+			:focus-visible {
+				outline: 2px solid var(--focus);
+				outline-offset: 2px;
+			}
+
+			.sr-only {
+				position: absolute;
+				width: 1px;
+				height: 1px;
+				padding: 0;
+				margin: -1px;
+				overflow: hidden;
+				clip-path: inset(50%);
+				white-space: nowrap;
+				border: 0;
+			}
+
+			#thread-panel {
+				width: min(17.5rem, 84vw);
+				height: 100vh;
+				height: 100dvh;
+				display: grid;
+				grid-template-rows: auto minmax(0, 1fr) auto;
+				background: var(--sidebar);
+				border-inline-end: 1px solid var(--line);
+				padding-top: env(safe-area-inset-top);
+				padding-bottom: env(safe-area-inset-bottom);
+			}
+
+			.panel-brand {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				margin-inline: 16px;
+				padding-block: 16px;
+				font-size: 17px;
+				font-weight: 650;
+			}
+
+			.panel-brand svg {
+				width: 24px;
+				height: 24px;
+				color: var(--accent);
+			}
+
+			.panel-scroll {
+				min-height: 0;
+				overflow-y: auto;
+				overscroll-behavior: contain;
+				padding: 0 14px 12px;
+			}
+
+			.panel-heading {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 8px;
+				border-top: 1px solid var(--line);
+				padding-top: 10px;
+			}
+
+			.panel-heading h1 {
+				margin: 0;
+				font-size: 13px;
+				font-weight: 650;
+				color: var(--muted);
+			}
+
+			.panel-action {
+				display: inline-flex;
+				align-items: center;
+				gap: 8px;
+				min-height: 44px;
+				padding: 0 10px;
+				border: 1px solid transparent;
+				border-radius: 10px;
+				background: transparent;
+				color: var(--ink);
+				font-size: 14px;
+				font-weight: 500;
+				text-align: left;
+				text-decoration: none;
+			}
+
+			.panel-action svg {
+				width: 17px;
+				height: 17px;
+				flex: none;
+				color: var(--accent);
+			}
+
+			.thread-list {
+				display: grid;
+				gap: 2px;
+				list-style: none;
+				margin: 6px 0 12px;
+				padding: 0;
+			}
+
+			.thread-row-shell {
+				display: flex;
+				align-items: center;
+				gap: 2px;
+				min-width: 0;
+				min-height: 44px;
+				border: 1px solid transparent;
+				border-radius: 10px;
+			}
+
+			.thread-row-shell[aria-current="true"] {
+				background: var(--tint);
+				color: var(--focus);
+			}
+
+			.thread-row {
+				display: flex;
+				align-items: center;
+				gap: 9px;
+				flex: 1;
+				min-width: 0;
+				min-height: 44px;
+				padding: 8px 4px 8px 10px;
+				border: 0;
+				border-radius: 9px;
+				background: transparent;
+				color: inherit;
+				text-align: left;
+				font-size: 15px;
+			}
+
+			.thread-row::before {
+				content: "";
+				width: 7px;
+				height: 7px;
+				flex: none;
+				border: 1.5px solid var(--input-line);
+				border-radius: 50%;
+			}
+
+			.thread-row-shell[aria-current="true"] .thread-row {
+				font-weight: 650;
+			}
+
+			.thread-row-shell[aria-current="true"] .thread-row::before {
+				border-color: currentColor;
+				background: currentColor;
+			}
+
+			.thread-row-title {
+				min-width: 0;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+
+			.thread-row-busy {
+				flex: none;
+				padding: 1px 6px;
+				border-radius: 999px;
+				background: var(--paper);
+				color: var(--focus);
+				font-size: 11px;
+				font-weight: 600;
+			}
+
+			.thread-item-actions {
+				display: flex;
+				align-items: center;
+				gap: 1px;
+				flex: none;
+				padding-right: 5px;
+			}
+
+			.thread-action {
+				width: 30px;
+				height: 32px;
+				display: grid;
+				place-items: center;
+				padding: 0;
+				border: 0;
+				border-radius: 7px;
+				background: transparent;
+				color: var(--muted);
+			}
+
+			.thread-action svg {
+				width: 16px;
+				height: 16px;
+			}
+
+			.thread-action[data-danger="true"] {
+				color: var(--warning);
+			}
+
+			.thread-item-actions[data-visible="hover"] {
+				visibility: hidden;
+				opacity: 0;
+			}
+
+			.thread-row-shell:hover .thread-item-actions,
+			.thread-row-shell:focus-within .thread-item-actions,
+			.thread-row-shell[aria-current="true"] .thread-item-actions {
+				visibility: visible;
+				opacity: 1;
+			}
+
+			#archives {
+				margin-top: 4px;
+				border-top: 1px solid var(--line);
+				padding-top: 8px;
+			}
+
+			#archives summary {
+				display: flex;
+				align-items: center;
+				min-height: 44px;
+				padding: 0 10px;
+				border-radius: 10px;
+				color: var(--muted);
+				font-size: 14px;
+				font-weight: 600;
+				cursor: pointer;
+			}
+
+			.panel-links {
+				display: grid;
+				gap: 2px;
+				list-style: none;
+				margin: 0 14px;
+				padding: 8px 0 12px;
+				border-top: 1px solid var(--line);
+			}
+
+			.panel-links .panel-action {
+				width: 100%;
+			}
+
+			dialog {
+				width: min(360px, calc(100vw - 32px));
+				padding: 20px;
+				border: 1px solid var(--line);
+				border-radius: 14px;
+				background: var(--paper);
+				color: var(--ink);
+				box-shadow: var(--elevation);
+			}
+
+			dialog::backdrop {
+				background: rgb(22 26 33 / 38%);
+			}
+
+			dialog h2 {
+				margin: 0 0 14px;
+				font-size: 18px;
+			}
+
+			dialog label {
+				display: grid;
+				gap: 6px;
+				color: var(--muted);
+				font-size: 13px;
+			}
+
+			dialog input {
+				width: 100%;
+				min-height: 44px;
+				padding: 8px 10px;
+				border: 1px solid var(--input-line);
+				border-radius: 8px;
+				background: var(--paper);
+				font-size: 16px;
+			}
+
+			.dialog-actions {
+				display: flex;
+				justify-content: flex-end;
+				gap: 8px;
+				margin-top: 16px;
+			}
+
+			.dialog-button {
+				min-height: 40px;
+				padding: 0 14px;
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				background: var(--surface);
+			}
+
+			.dialog-button[data-primary="true"] {
+				border-color: var(--action);
+				background: var(--action);
+				color: var(--action-ink);
+			}
+
+			#announcer {
+				position: fixed;
+				bottom: 16px;
+				left: 50%;
+				transform: translateX(-50%);
+				max-width: calc(100vw - 32px);
+				padding: 7px 12px;
+				border-radius: 8px;
+				background: var(--ink);
+				color: var(--paper);
+				font-size: 13px;
+				box-shadow: var(--elevation);
+			}
+
+			@media (hover: none), (pointer: coarse) {
+				.thread-item-actions[data-visible="hover"] {
+					visibility: hidden;
+					opacity: 0;
+				}
+
+				.thread-row-shell[aria-current="true"] .thread-item-actions {
+					visibility: visible;
+					opacity: 1;
+				}
+
+				.thread-action {
+					width: 32px;
+					height: 38px;
+				}
+			}
+
+			@media (prefers-reduced-motion: no-preference) {
+				.thread-item-actions,
+				.thread-action,
+				.thread-row-shell {
+					transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
+				}
+
+				.thread-action:active,
+				.panel-action:active {
+					transform: scale(0.96);
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<nav id="thread-panel" aria-label="会话列表">
+			<div class="panel-brand">
+				<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+					<path d="M3 5.5h13v9H9l-3 3v-3H3z" />
+					<path d="M11 18h5l2.5 2.5V18H21V9.5h-2" />
+				</svg>
+				<span>个人助理</span>
+			</div>
+
+			<div class="panel-scroll">
+				<div class="panel-heading">
+					<h1>会话</h1>
+					<button type="button" id="create-thread" class="panel-action">
+						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+							<path d="M12 5v14M5 12h14" />
+						</svg>
+						新建旁聊
+					</button>
+				</div>
+				<ul id="active-threads" class="thread-list"></ul>
+				<details id="archives">
+					<summary>已归档 (<span id="archive-count">3</span>)</summary>
+					<ul id="archived-threads" class="thread-list">
+						<li><div class="thread-row-shell"><button type="button" class="thread-row" data-archived="true"><span class="thread-row-title">旅行计划</span></button></div></li>
+						<li><div class="thread-row-shell"><button type="button" class="thread-row" data-archived="true"><span class="thread-row-title">读书笔记</span></button></div></li>
+						<li><div class="thread-row-shell"><button type="button" class="thread-row" data-archived="true"><span class="thread-row-title">旧训练安排</span></button></div></li>
+					</ul>
+				</details>
+			</div>
+
+			<ul class="panel-links">
+				<li><a class="panel-action" href="#目标"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="4" /><path d="M12 11v2" /></svg>目标</a></li>
+				<li><a class="panel-action" href="#长期记忆"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 4h14v16H5zM9 4v16m3-11h4m-4 4h4" /></svg>长期记忆</a></li>
+				<li><a class="panel-action" href="#管理后台"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3 4 7v5c0 5 3.5 8.5 8 9.5 4.5-1 8-4.5 8-9.5V7l-8-4Z" /><path d="m9.5 12.5 1.5 1.5 3.5-3.5" /></svg>管理后台</a></li>
+				<li><button type="button" id="theme-toggle" class="panel-action"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4" /></svg><span id="theme-label">外观：跟随系统</span></button></li>
+				<li><button type="button" class="panel-action"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 5H5v14h5m2-7h8m-4-4 4 4-4 4" /></svg>退出登录</button></li>
+			</ul>
+		</nav>
+
+		<dialog id="thread-dialog" aria-labelledby="dialog-title">
+			<form id="thread-form" method="dialog">
+				<h2 id="dialog-title">新建旁聊</h2>
+				<label>旁聊名称<input id="thread-name" maxlength="120" autocomplete="off" required /></label>
+				<div class="dialog-actions">
+					<button type="button" id="dialog-cancel" class="dialog-button">取消</button>
+					<button type="submit" class="dialog-button" data-primary="true">确认</button>
+				</div>
+			</form>
+		</dialog>
+		<output id="announcer" aria-live="polite" hidden></output>
+
+		<script>
+			const threads = [
+				{ id: "main", title: "主会话", busy: false },
+				{ id: "study", title: "学习", busy: false },
+				{ id: "photography", title: "摄影", busy: false },
+				{ id: "exercise", title: "运动", busy: true },
+			];
+			let currentId = "study";
+			let dialogAction = "create";
+			let announceTimer;
+			const list = document.querySelector("#active-threads");
+			const dialog = document.querySelector("#thread-dialog");
+			const nameInput = document.querySelector("#thread-name");
+			const announcer = document.querySelector("#announcer");
+
+			const icons = {
+				continue: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5v5a5 5 0 0 0 5 5h9m-5-5 5 5-5 5" /></svg>',
+				rename: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5.5 4 4M4 20l3.5-.8L19 7.7a1.4 1.4 0 0 0 0-2L16.3 4a1.4 1.4 0 0 0-2 0L4 14.5V20Z" /></svg>',
+				archive: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16v13H4zM3 3h18v4H3zm6 8h6" /></svg>',
+			};
+
+			function escapeHtml(value) {
+				return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+			}
+
+			function actionButton(thread, action, label) {
+				return `<button type="button" class="thread-action" data-action="${action}" data-thread-id="${thread.id}" aria-label="${label}：${escapeHtml(thread.title)}" title="${label}" ${action === "archive" ? 'data-danger="true"' : ""}>${icons[action]}</button>`;
+			}
+
+			function render() {
+				list.innerHTML = threads.map((thread) => {
+					const selected = thread.id === currentId;
+					const actions = [actionButton(thread, "continue", "延续到旁聊")];
+					if (thread.id !== "main") {
+						actions.push(actionButton(thread, "rename", "改名"), actionButton(thread, "archive", "归档"));
+					}
+					return `<li>
+						<div class="thread-row-shell" aria-current="${selected ? "true" : "false"}">
+							<button type="button" class="thread-row" data-select-id="${thread.id}" title="${escapeHtml(thread.title)}">
+								<span class="thread-row-title">${escapeHtml(thread.title)}</span>
+								${thread.busy ? '<span class="thread-row-busy">回复中</span>' : ""}
+							</button>
+							<div class="thread-item-actions" data-visible="${selected ? "always" : "hover"}">${actions.join("")}</div>
+						</div>
+					</li>`;
+				}).join("");
+			}
+
+			function announce(message) {
+				clearTimeout(announceTimer);
+				announcer.textContent = message;
+				announcer.hidden = false;
+				announceTimer = setTimeout(() => { announcer.hidden = true; }, 1800);
+			}
+
+			function openDialog(action, title = "") {
+				dialogAction = action;
+				document.querySelector("#dialog-title").textContent = action === "rename" ? "改名" : action === "continue" ? "延续到旁聊" : "新建旁聊";
+				nameInput.value = title;
+				dialog.showModal();
+				nameInput.focus();
+				nameInput.select();
+			}
+
+			list.addEventListener("click", (event) => {
+				const select = event.target.closest("[data-select-id]");
+				if (select) {
+					currentId = select.dataset.selectId;
+					render();
+					return;
+				}
+				const button = event.target.closest("[data-action]");
+				if (!button) return;
+				const thread = threads.find((item) => item.id === button.dataset.threadId);
+				if (!thread) return;
+				if (button.dataset.action === "archive") {
+					const index = threads.findIndex((item) => item.id === thread.id);
+					threads.splice(index, 1);
+					document.querySelector("#archive-count").textContent = String(3 + 4 - threads.length);
+					if (currentId === thread.id) currentId = threads[Math.min(index, threads.length - 1)].id;
+					render();
+					announce(`已归档「${thread.title}」`);
+					return;
+				}
+				openDialog(button.dataset.action, button.dataset.action === "rename" ? thread.title : thread.title);
+				nameInput.dataset.threadId = thread.id;
+			});
+
+			document.querySelector("#create-thread").addEventListener("click", () => {
+				delete nameInput.dataset.threadId;
+				openDialog("create");
+			});
+			document.querySelector("#dialog-cancel").addEventListener("click", () => dialog.close());
+			document.querySelector("#thread-form").addEventListener("submit", (event) => {
+				const title = nameInput.value.trim();
+				if (!title) {
+					event.preventDefault();
+					return;
+				}
+				if (dialogAction === "rename") {
+					const thread = threads.find((item) => item.id === nameInput.dataset.threadId);
+					if (thread) thread.title = title;
+				} else {
+					const id = `thread-${Date.now()}`;
+					threads.push({ id, title, busy: false });
+					currentId = id;
+				}
+				render();
+			});
+
+			const themes = ["system", "light", "dark"];
+			const labels = { system: "跟随系统", light: "浅色", dark: "深色" };
+			let themeIndex = 0;
+			document.querySelector("#theme-toggle").addEventListener("click", () => {
+				themeIndex = (themeIndex + 1) % themes.length;
+				const theme = themes[themeIndex];
+				if (theme === "system") delete document.documentElement.dataset.theme;
+				else document.documentElement.dataset.theme = theme;
+				document.querySelector("#theme-label").textContent = `外观：${labels[theme]}`;
+			});
+
+			render();
+		</script>
+	</body>
+</html>

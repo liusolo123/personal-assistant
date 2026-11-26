@@ -598,7 +598,7 @@ describe("main thread web", () => {
 			await click("#thread-menu");
 			await click("#conversation");
 			assert(await browser.evaluate(menuClosed));
-			const sideRow = `[data-thread-id="${side}"]`;
+			const sideRow = `.thread-row[data-thread-id="${side}"]`;
 			await browser.waitFor(`document.querySelector(${JSON.stringify(sideRow)})`, 5000, "side thread in menu");
 			await click("#thread-menu");
 			await click(sideRow);
@@ -612,6 +612,108 @@ describe("main thread web", () => {
 			await browser.insertText("旧浏览器发送测试");
 			await click("#send");
 			await browser.waitFor(`document.querySelector('[data-status="completed"]')`, 5000, "sent message and reply");
+			assert.deepEqual(browser.consoleErrors(), []);
+		},
+	);
+
+	test(
+		"sidebar row actions target their own thread and stay hidden on management views",
+		{ skip: !CHROMIUM, timeout: 25_000 },
+		async (t) => {
+			const dir = await dataDir(t);
+			const worker = launch(t, dir, undefined, sideFixture);
+			const url = await worker.url();
+			const study = await createSide(url, "学习");
+			const photo = await createSide(url, "摄影");
+			const browser = await Browser.start();
+			t.after(() => browser.close());
+			await browser.setViewport(390, 844);
+			await browser.open(url);
+			await browser.waitFor(
+				`document.querySelector("#connection")?.dataset.state === "online"`,
+				5000,
+				"online chat",
+			);
+			const click = (selector: string) =>
+				browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+
+			await click("#thread-menu");
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-actions")`), null);
+			assert.equal(
+				await browser.evaluate(`document.querySelectorAll('[data-thread-id="main"][data-action]').length`),
+				1,
+			);
+			assert.equal(
+				await browser.evaluate(`document.querySelectorAll('[data-thread-id="${study}"][data-action]').length`),
+				3,
+			);
+			assert.equal(
+				await browser.evaluate(
+					`getComputedStyle(document.querySelector('.thread-row-shell[data-thread-id="${study}"] .thread-item-actions')).visibility`,
+				),
+				"hidden",
+			);
+
+			await click(`.thread-row[data-thread-id="${study}"]`);
+			await browser.waitFor(`document.querySelector("h1")?.textContent === "学习"`, 5000, "study thread selected");
+			await click("#thread-menu");
+			assert.equal(
+				await browser.evaluate(
+					`document.querySelector('.thread-row-shell[data-thread-id="${study}"]').dataset.current`,
+				),
+				"true",
+			);
+			assert.equal(
+				await browser.evaluate(`(() => {
+					const shell = document.querySelector('.thread-row-shell[data-thread-id="${study}"]').getBoundingClientRect();
+					const title = document.querySelector('.thread-row[data-thread-id="${study}"]').getBoundingClientRect();
+					const actions = document.querySelector('.thread-row-shell[data-thread-id="${study}"] .thread-item-actions').getBoundingClientRect();
+					return title.right <= actions.left && actions.right <= shell.right;
+				})()`),
+				true,
+			);
+
+			await click(`[data-action="rename"][data-thread-id="${photo}"]`);
+			await browser.waitFor(
+				`document.querySelector("#thread-dialog")?.open && document.querySelector("h1")?.textContent === "摄影"`,
+				5000,
+				"rename dialog targets the non-current thread",
+			);
+			await browser.evaluate(`document.querySelector("#thread-name").focus()`);
+			await browser.insertText("摄影笔记");
+			await click("#submit-dialog");
+			await browser.waitFor(
+				`document.querySelector("h1")?.textContent === "摄影笔记"`,
+				5000,
+				"renamed non-current thread",
+			);
+
+			await click("#thread-menu");
+			await click(`[data-action="continue"][data-thread-id="${study}"]`);
+			await browser.waitFor(
+				`document.querySelector("#thread-dialog")?.open && document.querySelector("#dialog-title")?.textContent === "延续到旁聊" && document.querySelector("h1")?.textContent === "学习"`,
+				5000,
+				"continue dialog targets the selected row",
+			);
+			await click("#cancel-dialog");
+
+			await click("#thread-menu");
+			await click(`[data-action="archive"][data-thread-id="${photo}"]`);
+			await browser.waitFor(
+				`document.querySelector("#archived-threads")?.textContent.includes("摄影笔记") && document.querySelector("h1")?.textContent === "学习"`,
+				5000,
+				"background thread archived without switching away",
+			);
+
+			await click("#thread-menu");
+			await click('a[href="/goals"]');
+			await browser.waitFor(
+				`document.querySelector("#page-title")?.textContent === "目标与追踪"`,
+				5000,
+				"goals view",
+			);
+			await click("#thread-menu");
+			assert.equal(await browser.evaluate(`document.querySelectorAll(".thread-item-actions").length`), 0);
 			assert.deepEqual(browser.consoleErrors(), []);
 		},
 	);
@@ -1042,7 +1144,7 @@ describe("side thread lifecycle", () => {
 				"side reply while main is running",
 			);
 			await click("#thread-menu");
-			await click("#rename-thread");
+			await click('.thread-row-shell[data-current="true"] [data-action="rename"]');
 			await browser.insertText("更名后的跑步安排".repeat(5));
 			await click("#submit-dialog");
 			await browser.waitFor(
@@ -1065,14 +1167,14 @@ describe("side thread lifecycle", () => {
 				bounds.left >= 0 && bounds.right <= bounds.width && bounds.scrollWidth <= bounds.width,
 				JSON.stringify(bounds),
 			);
-			await click("#archive-thread");
+			await click('.thread-row-shell[data-current="true"] [data-action="archive"]');
 			await browser.waitFor(`!document.querySelector("#archived-state").hidden`, 5000, "archived read-only view");
 			assert.equal(await browser.evaluate(`document.querySelector(".user .copy").textContent`), "旁聊消息");
 			assert.equal(await browser.evaluate(`document.querySelector("#composer").hidden`), true);
 			await click("#restore-thread");
 			await browser.waitFor(`!document.querySelector("#composer").hidden`, 5000, "restored composer");
 			await click("#thread-menu");
-			await click('[data-thread-id="main"]');
+			await click('.thread-row[data-thread-id="main"]');
 			await browser.waitFor(`!document.querySelector("#stop").hidden`, 5000, "main reply survived the switch");
 			assert.equal(await browser.evaluate(`document.querySelector("#message").value`), "主会话草稿");
 			assert.equal(
@@ -1643,7 +1745,7 @@ describe("chat attachments", () => {
 			t.after(() => browser.close());
 			await browser.setViewport(1280, 900);
 			await browser.open(url);
-			const sideRow = `[data-thread-id="${side}"]`;
+			const sideRow = `.thread-row[data-thread-id="${side}"]`;
 			await browser.waitFor(`Boolean(document.querySelector(${JSON.stringify(sideRow)}))`, 5000, "side row");
 			await browser.evaluate(`document.querySelector(${JSON.stringify(sideRow)}).click()`);
 			await browser.waitFor(`document.querySelector("h1")?.textContent === "状态与粘贴测试"`, 5000, "side selected");
@@ -1872,22 +1974,22 @@ describe("chat attachments", () => {
 				goalsCurrent: string | null;
 				memoryCurrent: string | null;
 				anyThreadCurrent: boolean;
-				actionsHidden: boolean;
+				rowActionCount: number;
 				createVisible: boolean;
 				mainBusy: boolean;
 			}>(`({
 				goalsCurrent: document.querySelector('a[href="/goals"]').getAttribute("aria-current"),
 				memoryCurrent: document.querySelector('.memory-link').getAttribute("aria-current"),
 				anyThreadCurrent: Boolean(document.querySelector('.thread-row[aria-current="true"]')),
-				actionsHidden: document.querySelector("#thread-actions").hidden,
+				rowActionCount: document.querySelectorAll(".thread-item-actions").length,
 				createVisible: !document.querySelector("#create-thread").hidden,
-				mainBusy: document.querySelector('[data-thread-id="main"]').dataset.busy === "true",
+				mainBusy: document.querySelector('.thread-row[data-thread-id="main"]').dataset.busy === "true",
 			})`);
 			assert.deepEqual(goalsSidebar, {
 				goalsCurrent: "page",
 				memoryCurrent: null,
 				anyThreadCurrent: false,
-				actionsHidden: true,
+				rowActionCount: 0,
 				createVisible: true,
 				mainBusy: true,
 			});
@@ -1939,7 +2041,7 @@ describe("chat attachments", () => {
 
 			// Confirm discard when clicking main thread in sidebar -> returns to chat with draft & running reply intact
 			await click("#thread-menu");
-			await click('[data-thread-id="main"]');
+			await click('.thread-row[data-thread-id="main"]');
 			await browser.waitFor(
 				`document.querySelector("#discard-switch-dialog")?.open === true`,
 				5000,

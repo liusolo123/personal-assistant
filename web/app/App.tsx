@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AdminApp } from "./admin/AdminApp.tsx";
 import { ChatApp, type ChatCommands, type ChatSidebarState } from "./chat/ChatApp.tsx";
 import { type AppView, Sidebar } from "./chat/Sidebar.tsx";
+import type { ThreadRow } from "./chat/types.ts";
 import { GoalsApp } from "./goals/GoalsApp.tsx";
 import { MemoryApp } from "./memory/MemoryApp.tsx";
 import { sessionPath } from "./shared/session.ts";
@@ -214,7 +215,12 @@ export function App() {
 		commandsRef.current?.switchThread(id, title);
 	}
 
-	function handleSidebarOpenThreadDialog(action: "create" | "continue" | "rename", title: string, initial?: string) {
+	function handleSidebarOpenThreadDialog(
+		action: "create" | "continue" | "rename",
+		title: string,
+		initial?: string,
+		thread?: ThreadRow,
+	) {
 		if (view !== "chat") {
 			runWithLeaveGuard(() => {
 				setPanelOpen(false);
@@ -223,7 +229,13 @@ export function App() {
 			return;
 		}
 		setPanelOpen(false);
+		if (thread && thread.id !== chatState.currentId) commandsRef.current?.switchThread(thread.id, thread.title);
 		commandsRef.current?.openThreadDialog(action, title, initial);
+	}
+
+	function handleSidebarArchiveThread(thread: ThreadRow) {
+		setPanelOpen(false);
+		commandsRef.current?.archiveThread(thread.id);
 	}
 
 	const activeTitle =
@@ -250,8 +262,6 @@ export function App() {
 				panelCloseRef={panelCloseRef}
 				threads={chatState.threads}
 				currentId={chatState.currentId}
-				currentTitle={chatState.currentTitle}
-				archived={chatState.archived}
 				continueDisabled={chatState.continueDisabled}
 				panelNotice={chatState.panelNotice}
 				logoutVisible={logoutVisible}
@@ -263,7 +273,7 @@ export function App() {
 				onNavigate={handleSidebarNavigate}
 				onSwitchThread={handleSidebarSwitchThread}
 				onOpenThreadDialog={handleSidebarOpenThreadDialog}
-				onArchiveThread={() => commandsRef.current?.archiveThread()}
+				onArchiveThread={handleSidebarArchiveThread}
 			/>
 
 			<div
