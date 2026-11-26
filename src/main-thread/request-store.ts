@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AttachmentStore } from "./attachment-store.ts";
+import { OutputStore } from "./output-store.ts";
 import type { RequestErrorCode } from "./request-error.ts";
 
 export type RequestStatus = "queued" | "running" | "completed" | "interrupted" | "failed";
@@ -44,6 +45,7 @@ export function hasPendingRequests(dataDir: string): boolean {
 
 export class RequestStore {
 	readonly attachments: AttachmentStore;
+	readonly outputs: OutputStore;
 	readonly #lock: DatabaseSync;
 	readonly #db: DatabaseSync;
 
@@ -60,9 +62,13 @@ export class RequestStore {
 		}
 		try {
 			this.#db = openQueue(join(dataDir, "main-queue.db"));
+			let attachments: AttachmentStore | undefined;
 			try {
-				this.attachments = new AttachmentStore(this.#db, dataDir);
+				attachments = new AttachmentStore(this.#db, dataDir);
+				this.attachments = attachments;
+				this.outputs = new OutputStore(this.#db, dataDir);
 			} catch (error) {
+				attachments?.close();
 				this.#db.close();
 				throw error;
 			}

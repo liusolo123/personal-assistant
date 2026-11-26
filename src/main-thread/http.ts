@@ -14,6 +14,7 @@ import { resolveHistoryRequest } from "./history-request.ts";
 import { MainThread, maxPageLimit } from "./main-thread.ts";
 import type { MemoryStore } from "./memory-store.ts";
 import { type EffectiveUserPolicy, validThinkingLevel } from "./model-policy.ts";
+import { outputMimeTypes } from "./output-formats.ts";
 import { streamDirectory, streamMainThread } from "./sse.ts";
 import { ThreadDirectory } from "./thread-directory.ts";
 import { validTitle } from "./thread-tool.ts";
@@ -110,6 +111,24 @@ async function route(
 	}
 	const parsedUrl = new URL(url, "http://localhost");
 	const pathname = parsedUrl.pathname;
+	const outputRoute = /^\/api\/(?:main|threads\/([0-9a-f-]{36}))\/outputs\/([a-zA-Z0-9_-]{1,128})$/.exec(pathname);
+	if (outputRoute) {
+		const id = outputRoute[1] ?? "main";
+		const thread = directory
+			? await directory.thread(id)
+			: id === "main" && threads instanceof MainThread
+				? threads
+				: undefined;
+		if (!thread) return json(response, 404, { error: "会话不存在。" });
+		return serveOutput(
+			thread,
+			outputRoute[2],
+			parsedUrl,
+			request,
+			response,
+			() => directory?.info(id)?.state === "archived",
+		);
+	}
 	const match =
 		/^\/api\/(main|threads\/([0-9a-f-]{36}))(?:\/(events|messages|insert|stop|resend|rename|archive|restore|confirm|model))?$/.exec(
 			pathname,
@@ -456,6 +475,62 @@ async function serveAttachment(
 	} finally {
 		activeUploads--;
 	}
+}
+
+async function serveOutput(
+	thread: MainThread,
+	id: string,
+	parsedUrl: URL,
+	request: IncomingMessage,
+	response: ServerResponse,
+	archived: () => boolean,
+) {
+	if (request.method === "GET") {
+		const preview = parsedUrl.searchParams.get("preview");
+		if (parsedUrl.search && (preview !== "1" || parsedUrl.searchParams.size > 1)) {
+			return json(response, 400, { error: "参数不正确。" });
+		}
+		const output = thread.outputs.info(id);
+		if (!output || output.deleted) return json(response, 404, { error: "产出文件不存在或原件已删除。" });
+		if (preview === "1" && output.format !== "html") {
+			return json(response, 400, { error: "仅支持预览 HTML 产出文件。" });
+		}
+		const original = thread.outputs.open(id);
+		if (!original) return json(response, 404, { error: "产出文件不存在或原件已删除。" });
+		let bytes: Uint8Array;
+		try {
+			bytes = original.read();
+		} catch (error) {
+			original.release();
+			throw error;
+		}
+		const encoded = encodeURIComponent(output.name).replace(
+			/[!'()*]/g,
+			(char) => `%${char.charCodeAt(0).toString(16)}`,
+		);
+		response.once("close", original.release);
+		response.writeHead(200, {
+			"Content-Type": outputMimeTypes[output.format],
+			"Content-Disposition": `${preview === "1" ? "inline" : "attachment"}; filename*=UTF-8''${encoded}`,
+			"Content-Length": bytes.byteLength,
+			"Cache-Control": "private, no-store",
+			"X-Content-Type-Options": "nosniff",
+			"Content-Security-Policy":
+				preview === "1"
+					? "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:"
+					: "default-src 'none'; sandbox",
+		});
+		response.end(bytes);
+		return;
+	}
+	if (parsedUrl.search) return json(response, 404, { error: "not found" });
+	if (request.method !== "DELETE") return json(response, 405, { error: "不支持此产出文件操作。" });
+	if (!sameOrigin(request)) return json(response, 403, { error: "来源不允许。" });
+	if (archived()) return json(response, 409, { error: "旁聊已归档，请先恢复。" });
+	const removed = thread.removeOutput(id);
+	if (removed === "busy") return json(response, 409, { error: "产出文件正在下载或预览，请稍后再删除。" });
+	if (removed === "missing") return json(response, 404, { error: "找不到产出文件。" });
+	return json(response, 200, { id });
 }
 
 function sameOrigin(request: IncomingMessage): boolean {

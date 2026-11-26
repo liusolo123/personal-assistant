@@ -12,6 +12,7 @@ import { sessionPath, triggerSessionCheck } from "../shared/session.ts";
 import {
 	attachmentUrl,
 	newToken,
+	outputUrl,
 	postJson,
 	readStoredPending,
 	readStoredThreadId,
@@ -20,7 +21,14 @@ import {
 	writeStoredPending,
 	writeStoredThreadId,
 } from "./api.ts";
-import { ChatDialogs, type DeleteTargetState, type ResendTargetState, type ThreadDialogState } from "./ChatDialogs.tsx";
+import {
+	ChatDialogs,
+	type DeleteOutputTargetState,
+	type DeleteTargetState,
+	type OutputPreviewState,
+	type ResendTargetState,
+	type ThreadDialogState,
+} from "./ChatDialogs.tsx";
 import { Composer } from "./Composer.tsx";
 import { MessageList } from "./MessageList.tsx";
 import type {
@@ -105,6 +113,11 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 	const [deleteTarget, setDeleteTarget] = useState<DeleteTargetState>(null);
 	const [deleteError, setDeleteError] = useState("");
 	const [deleteBusy, setDeleteBusy] = useState(false);
+
+	const [outputPreview, setOutputPreview] = useState<OutputPreviewState>(null);
+	const [deleteOutputTarget, setDeleteOutputTarget] = useState<DeleteOutputTargetState>(null);
+	const [deleteOutputError, setDeleteOutputError] = useState("");
+	const [deleteOutputBusy, setDeleteOutputBusy] = useState(false);
 
 	const [resendTarget, setResendTarget] = useState<ResendTargetState>(null);
 	const [resendingId, setResendingId] = useState<string | null>(null);
@@ -502,6 +515,22 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 				);
 			};
 
+			const onOutputDeleted = (event: MessageEvent<string>) => {
+				if (stream !== nextStream) return;
+				const { id } = JSON.parse(event.data) as { id: string };
+				setRequests((prev) =>
+					prev.map((req) =>
+						req.outputs?.some((file) => file.id === id)
+							? {
+									...req,
+									outputs: req.outputs.map((file) => (file.id === id ? { ...file, deleted: true } : file)),
+								}
+							: req,
+					),
+				);
+				setOutputPreview((prev) => (prev?.file.id === id ? null : prev));
+			};
+
 			const onStopping = (event: MessageEvent<string>) => {
 				if (stream !== nextStream) return;
 				const { requestId } = JSON.parse(event.data) as { requestId: string | null };
@@ -535,6 +564,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			nextStream.addEventListener("delta", onDelta);
 			nextStream.addEventListener("activity", onActivity);
 			nextStream.addEventListener("attachment-deleted", onAttachmentDeleted);
+			nextStream.addEventListener("output-deleted", onOutputDeleted);
 			nextStream.addEventListener("stopping", onStopping);
 			nextStream.addEventListener("steering", onSteering);
 			nextStream.addEventListener("model", onModel);
@@ -1061,6 +1091,42 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 		}
 	}
 
+	async function handleDeleteOutput(event: FormEvent) {
+		event.preventDefault();
+		if (!deleteOutputTarget || deleteOutputBusy) return;
+		const { threadId, file } = deleteOutputTarget;
+		setDeleteOutputBusy(true);
+		setDeleteOutputError("");
+		try {
+			const response = await fetch(outputUrl(threadId, file.id), {
+				method: "DELETE",
+				signal: AbortSignal.timeout(12_000),
+			});
+			if (!response.ok) {
+				const data = (await response.json().catch(() => ({}))) as { error?: string };
+				throw new Error(data.error ?? "删除失败，请重试。");
+			}
+			if (threadId === currentIdRef.current) {
+				setRequests((prev) =>
+					prev.map((req) =>
+						req.outputs?.some((f) => f.id === file.id)
+							? {
+									...req,
+									outputs: req.outputs.map((f) => (f.id === file.id ? { ...f, deleted: true } : f)),
+								}
+							: req,
+					),
+				);
+			}
+			setOutputPreview((prev) => (prev?.file.id === file.id ? null : prev));
+			setDeleteOutputTarget(null);
+		} catch (error) {
+			setDeleteOutputError(error instanceof Error ? error.message : "删除失败，请重试。");
+		} finally {
+			setDeleteOutputBusy(false);
+		}
+	}
+
 	async function handleLoadOlder() {
 		if (loadingOlder || !hasMore || oldestSeq === null) return;
 		const threadId = currentIdRef.current;
@@ -1240,6 +1306,11 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 						proposals={proposals}
 						onLoadOlder={() => void handleLoadOlder()}
 						onDeleteAttachmentClick={handleDeleteAttachmentClick}
+						onPreviewOutput={(file) => setOutputPreview({ threadId: currentIdRef.current, file })}
+						onDeleteOutputClick={(file) => {
+							setDeleteOutputError("");
+							setDeleteOutputTarget({ threadId: currentIdRef.current, file });
+						}}
 						onCopyReply={handleCopyReply}
 						onResendClick={handleResendClick}
 						onSwitchThread={switchThread}
@@ -1315,6 +1386,15 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					if (!deleteBusy) setDeleteTarget(null);
 				}}
 				onConfirmDeleteAttachment={(event) => void handleDeleteAttachment(event)}
+				outputPreview={outputPreview}
+				onCloseOutputPreview={() => setOutputPreview(null)}
+				deleteOutputTarget={deleteOutputTarget}
+				deleteOutputError={deleteOutputError}
+				deleteOutputBusy={deleteOutputBusy}
+				onCloseDeleteOutputDialog={() => {
+					if (!deleteOutputBusy) setDeleteOutputTarget(null);
+				}}
+				onConfirmDeleteOutput={(event) => void handleDeleteOutput(event)}
 				resendTarget={resendTarget}
 				resendError={resendError}
 				resendingId={resendingId}

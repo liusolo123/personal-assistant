@@ -13,6 +13,8 @@ import { memoryContext } from "./memory-context.ts";
 import { MemoryStore } from "./memory-store.ts";
 import { memoryTool } from "./memory-tool.ts";
 import { type EffectiveUserPolicy, ModelPolicyManager, readBootstrapModel } from "./model-policy.ts";
+import { outputTool } from "./output-tool.ts";
+import type { TypstConfig } from "./output-typst.ts";
 import { openPiSession } from "./pi-session.ts";
 import { ReplySlots } from "./reply-slots.ts";
 import { hasPendingRequests } from "./request-store.ts";
@@ -44,6 +46,7 @@ type Options = {
 	now?: () => number;
 	idleTimeoutMs?: number;
 	maxResidentSideThreads?: number;
+	typst?: TypstConfig;
 	openSession?: (
 		manager: SessionManager,
 		id: string,
@@ -52,6 +55,7 @@ type Options = {
 		memory: { extension: ReturnType<typeof memoryContext>["extension"]; tool: ReturnType<typeof memoryTool> },
 		goals: ReturnType<typeof goalTools>,
 		search: ReturnType<typeof webSearchTools>,
+		output: ReturnType<typeof outputTool>,
 	) => Promise<AgentSession>;
 };
 
@@ -414,12 +418,30 @@ export class ThreadDirectory {
 						const search = this.#options.search
 							? webSearchTools(this.#options.search, () => worker?.webSearchAccess)
 							: [];
+						const workspaceDir = this.#options.enableWorkspaceTools
+							? join(this.#dataDir, "workspaces", id)
+							: undefined;
+						const output = outputTool({
+							store: async () => {
+								if (!worker) throw new Error("worker is not ready");
+								return worker.outputs;
+							},
+							access: async () => worker?.outputAccess,
+							workspaceDir,
+							typst: this.#options.typst,
+						});
 						if (this.#options.openSession)
-							return this.#options.openSession(manager, id, tool, history, memory, goals, search);
-						const workspace = this.#options.enableWorkspaceTools
-							? workspaceTools(join(this.#dataDir, "workspaces", id), () => worker?.workspaceAccess)
-							: [];
-						const customTools = [tool, history.tool, memory.tool, ...goals.tools, ...workspace, ...search];
+							return this.#options.openSession(manager, id, tool, history, memory, goals, search, output);
+						const workspace = workspaceDir ? workspaceTools(workspaceDir, () => worker?.workspaceAccess) : [];
+						const customTools = [
+							tool,
+							history.tool,
+							memory.tool,
+							...goals.tools,
+							...workspace,
+							...search,
+							output,
+						];
 						const resolved = this.#models?.resolveSelection(null, null);
 						return openPiSession(manager, {
 							agentDir,

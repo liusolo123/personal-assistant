@@ -1,6 +1,7 @@
-import type { FormEvent, RefObject } from "react";
+import { type FormEvent, type RefObject, useEffect, useRef } from "react";
 import { Modal } from "../shared/Modal.tsx";
-import type { HistoryAttachment } from "./types.ts";
+import { outputUrl } from "./api.ts";
+import type { HistoryAttachment, OutputFileItem } from "./types.ts";
 
 export type ThreadDialogState = {
 	action: "create" | "continue" | "rename";
@@ -10,6 +11,16 @@ export type ThreadDialogState = {
 export type DeleteTargetState = {
 	threadId: string;
 	file: HistoryAttachment;
+} | null;
+
+export type OutputPreviewState = {
+	threadId: string;
+	file: OutputFileItem;
+} | null;
+
+export type DeleteOutputTargetState = {
+	threadId: string;
+	file: OutputFileItem;
 } | null;
 
 export type ResendTargetState = {
@@ -33,6 +44,13 @@ type ChatDialogsProps = {
 	deleteBusy: boolean;
 	onCloseDeleteDialog: () => void;
 	onConfirmDeleteAttachment: (event: FormEvent) => void;
+	outputPreview: OutputPreviewState;
+	onCloseOutputPreview: () => void;
+	deleteOutputTarget: DeleteOutputTargetState;
+	deleteOutputError: string;
+	deleteOutputBusy: boolean;
+	onCloseDeleteOutputDialog: () => void;
+	onConfirmDeleteOutput: (event: FormEvent) => void;
 	resendTarget: ResendTargetState;
 	resendError: string;
 	resendingId: string | null;
@@ -54,12 +72,28 @@ export function ChatDialogs({
 	deleteBusy,
 	onCloseDeleteDialog,
 	onConfirmDeleteAttachment,
+	outputPreview,
+	onCloseOutputPreview,
+	deleteOutputTarget,
+	deleteOutputError,
+	deleteOutputBusy,
+	onCloseDeleteOutputDialog,
+	onConfirmDeleteOutput,
 	resendTarget,
 	resendError,
 	resendingId,
 	onCloseResendDialog,
 	onConfirmResend,
 }: ChatDialogsProps) {
+	const previewDialogRef = useRef<HTMLDialogElement>(null);
+
+	useEffect(() => {
+		const dialog = previewDialogRef.current;
+		if (!dialog) return;
+		if (outputPreview && !dialog.open) dialog.showModal();
+		else if (!outputPreview && dialog.open) dialog.close();
+	}, [outputPreview]);
+
 	return (
 		<>
 			<Modal
@@ -140,6 +174,96 @@ export function ChatDialogs({
 					</div>
 				</form>
 			</Modal>
+
+			<Modal
+				id="output-delete-dialog"
+				open={Boolean(deleteOutputTarget)}
+				title="删除产出文件原件？"
+				titleId="output-delete-dialog-title"
+				onClose={onCloseDeleteOutputDialog}
+			>
+				<form id="output-delete-form" className="modal-body" onSubmit={onConfirmDeleteOutput}>
+					<p id="output-delete-name" className="attachment-name" style={{ margin: 0, fontWeight: 600 }}>
+						{deleteOutputTarget?.file.name ?? ""}
+					</p>
+					<p className="muted" style={{ margin: 0 }}>
+						删除后无法再下载或预览，回复正文保留，且旧备份可能仍包含原件。
+					</p>
+					<output id="output-delete-error" className="notice" hidden={!deleteOutputError}>
+						{deleteOutputError}
+					</output>
+					<div className="modal-actions">
+						<button
+							type="button"
+							id="output-delete-cancel"
+							className="btn"
+							disabled={deleteOutputBusy}
+							onClick={onCloseDeleteOutputDialog}
+						>
+							取消
+						</button>
+						<button
+							type="submit"
+							id="output-delete-confirm"
+							className="btn btn-danger-solid"
+							disabled={deleteOutputBusy}
+						>
+							删除原件
+						</button>
+					</div>
+				</form>
+			</Modal>
+
+			<dialog
+				ref={previewDialogRef}
+				id="output-preview-dialog"
+				className="modal output-preview-modal"
+				aria-labelledby="output-preview-title"
+				onCancel={(event) => {
+					event.preventDefault();
+					onCloseOutputPreview();
+				}}
+				onMouseDown={(event) => {
+					if (event.target === previewDialogRef.current) onCloseOutputPreview();
+				}}
+			>
+				{outputPreview && (
+					<div className="output-preview-shell">
+						<div className="output-preview-header">
+							<h2 id="output-preview-title" className="output-preview-title">
+								{outputPreview.file.name}
+							</h2>
+							<div className="output-preview-actions">
+								<a
+									id="output-preview-download"
+									className="btn btn-subtle"
+									href={outputUrl(outputPreview.threadId, outputPreview.file.id)}
+									download={outputPreview.file.name}
+								>
+									下载
+								</a>
+								<button
+									type="button"
+									id="output-preview-close"
+									className="btn"
+									aria-label="关闭预览"
+									onClick={onCloseOutputPreview}
+								>
+									关闭
+								</button>
+							</div>
+						</div>
+						<iframe
+							id="output-preview-frame"
+							className="output-preview-frame"
+							title={outputPreview.file.name}
+							src={outputUrl(outputPreview.threadId, outputPreview.file.id, true)}
+							sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+							referrerPolicy="no-referrer"
+						/>
+					</div>
+				)}
+			</dialog>
 
 			<Modal
 				id="resend-dialog"

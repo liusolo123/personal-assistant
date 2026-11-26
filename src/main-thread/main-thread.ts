@@ -20,6 +20,8 @@ import {
 	type ThreadModelSelection,
 	validThinkingLevel,
 } from "./model-policy.ts";
+import type { OutputFile } from "./output-formats.ts";
+import type { OutputAccess } from "./output-tool.ts";
 import { openPiSession } from "./pi-session.ts";
 import type { ReplySlots } from "./reply-slots.ts";
 import { classifyFailure, requestError } from "./request-error.ts";
@@ -56,6 +58,7 @@ export type MainEvent =
 	| { type: "delta"; data: { requestId: string; text: string } }
 	| { type: "activity"; data: { requestId: string; label: string | null } }
 	| { type: "attachment-deleted"; data: { id: string } }
+	| { type: "output-deleted"; data: { id: string } }
 	| { type: "steering"; data: { requestId: string | null } }
 	| { type: "stopping"; data: { requestId: string } }
 	| { type: "model"; data: ThreadModelSelection };
@@ -179,9 +182,19 @@ export class MainThread {
 		return this.#store.attachments;
 	}
 
+	get outputs() {
+		return this.#store.outputs;
+	}
+
 	removeAttachment(id: string, draft: string | undefined) {
 		const result = this.attachments.remove(id, draft);
 		if (result === "removed" && !draft) this.#publish({ type: "attachment-deleted", data: { id } });
+		return result;
+	}
+
+	removeOutput(id: string) {
+		const result = this.outputs.remove(id);
+		if (result === "removed") this.#publish({ type: "output-deleted", data: { id } });
 		return result;
 	}
 
@@ -348,12 +361,22 @@ export class MainThread {
 		return active?.phase === "prompting" && !active.attachmentTask ? active.search?.access : undefined;
 	}
 
+	get outputAccess(): OutputAccess | undefined {
+		const active = this.#active;
+		if (active?.phase !== "prompting") return undefined;
+		return {
+			requestId: active.requestId,
+			signal: active.requestAbort.signal,
+			onCreated: () => active.publishTurn?.(),
+		};
+	}
+
 	get busy(): boolean {
 		return this.#active !== undefined || this.#store.queued() !== undefined;
 	}
 
 	get idle(): boolean {
-		return !this.busy && this.#listeners.size === 0 && !this.attachments.inUse;
+		return !this.busy && this.#listeners.size === 0 && !this.attachments.inUse && !this.outputs.inUse;
 	}
 
 	modelSelection(): ThreadModelSelection | undefined {
@@ -408,12 +431,14 @@ export class MainThread {
 		const history = readHistory(this.#manager);
 		const insertionsByRequest = this.#store.insertionsForRequests(ids);
 		const attachmentsByRequest = this.attachments.forRequests(ids);
+		const outputsByRequest = this.outputs.forRequests(ids);
 		const items = rows.map((row) =>
 			visibleRequest(
 				row,
 				history.get(row.requestId),
 				insertionsByRequest.get(row.requestId) ?? [],
 				attachmentsByRequest.get(row.requestId) ?? [],
+				outputsByRequest.get(row.requestId) ?? [],
 			),
 		);
 		// Keep at least the newest request even if a single turn exceeds the byte budget (ADR 0021).
@@ -441,6 +466,7 @@ export class MainThread {
 			turn,
 			this.#store.insertions(row.requestId),
 			this.attachments.forRequest(row.requestId),
+			this.outputs.forRequest(row.requestId),
 		);
 	}
 
@@ -1026,6 +1052,8 @@ function toolActivityLabel(toolName: string): string {
 			return "正在整理旁聊";
 		case "recall_current_thread":
 			return "正在查阅历史记录";
+		case "export_file":
+			return "正在生成文件";
 		default:
 			return "正在使用工具";
 	}
@@ -1036,6 +1064,7 @@ function visibleRequest(
 	turn: Turn | undefined,
 	inserts: InsertRow[],
 	attachments: Attachment[],
+	outputs: OutputFile[],
 ) {
 	const user = turn?.user;
 	return {
@@ -1046,6 +1075,7 @@ function visibleRequest(
 		...(errorCode && errorSummary ? { errorCode, errorSummary } : {}),
 		user: user ? { id: user.id, text: messageText(user.message.content) } : { id: null, text },
 		...(attachments.length ? { attachments } : {}),
+		...(outputs.length ? { outputs } : {}),
 		replies: turn?.replies.map(({ id, text }) => ({ id, text })) ?? [],
 		...(inserts.length
 			? {

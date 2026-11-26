@@ -1,10 +1,11 @@
 import { memo, type RefObject, useState } from "react";
-import { attachmentUrl, formatFileSize, ruleLabels, statusLabels, timeFormat } from "./api.ts";
+import { attachmentUrl, formatFileSize, outputUrl, ruleLabels, statusLabels, timeFormat } from "./api.ts";
 import { MarkdownBlock } from "./MarkdownBlock.tsx";
 import type {
 	ChatRequest,
 	HistoryAttachment,
 	InsertionItem,
+	OutputFileItem,
 	PendingSubmission,
 	ThreadRow,
 	TrackerProposal,
@@ -30,6 +31,8 @@ type MessageListProps = {
 	proposals: Readonly<Record<string, TrackerProposal>>;
 	onLoadOlder: () => void;
 	onDeleteAttachmentClick: (file: HistoryAttachment, summary: HTMLElement | null) => void;
+	onPreviewOutput: (file: OutputFileItem) => void;
+	onDeleteOutputClick: (file: OutputFileItem, trigger: HTMLElement | null) => void;
 	onCopyReply: (requestId: string, text: string) => void;
 	onResendClick: (req: ChatRequest) => void;
 	onSwitchThread: (id: string, title?: string) => void;
@@ -58,6 +61,8 @@ export function MessageList({
 	proposals,
 	onLoadOlder,
 	onDeleteAttachmentClick,
+	onPreviewOutput,
+	onDeleteOutputClick,
 	onCopyReply,
 	onResendClick,
 	onSwitchThread,
@@ -112,6 +117,8 @@ export function MessageList({
 							threadLink={threadLinksByRequest.get(req.requestId)}
 							proposal={req.status === "completed" ? proposals[req.requestId] : undefined}
 							onDeleteAttachmentClick={onDeleteAttachmentClick}
+							onPreviewOutput={onPreviewOutput}
+							onDeleteOutputClick={onDeleteOutputClick}
 							onCopyReply={onCopyReply}
 							onResendClick={onResendClick}
 							onSwitchThread={onSwitchThread}
@@ -165,6 +172,8 @@ type TurnItemProps = {
 	threadLink: ThreadRow | undefined;
 	proposal: TrackerProposal | undefined;
 	onDeleteAttachmentClick: (file: HistoryAttachment, summary: HTMLElement | null) => void;
+	onPreviewOutput: (file: OutputFileItem) => void;
+	onDeleteOutputClick: (file: OutputFileItem, trigger: HTMLElement | null) => void;
 	onCopyReply: (requestId: string, text: string) => void;
 	onResendClick: (req: ChatRequest) => void;
 	onSwitchThread: (id: string, title?: string) => void;
@@ -185,6 +194,8 @@ const TurnItem = memo(function TurnItem({
 	threadLink,
 	proposal,
 	onDeleteAttachmentClick,
+	onPreviewOutput,
+	onDeleteOutputClick,
 	onCopyReply,
 	onResendClick,
 	onSwitchThread,
@@ -192,9 +203,10 @@ const TurnItem = memo(function TurnItem({
 	onDecideProposal,
 }: TurnItemProps) {
 	const insertions = req.insertions ?? [];
+	const outputs = req.outputs ?? [];
 	const hasTextOrInsertions = req.replies.some((r) => Boolean(r.text)) || Boolean(draftText) || insertions.length > 0;
 	const showActivity = req.status === "running" && (Boolean(activityLabel) || !hasTextOrInsertions);
-	const hasReplyContent = hasTextOrInsertions || showActivity;
+	const hasReplyContent = hasTextOrInsertions || showActivity || outputs.length > 0;
 	const fullReplyText = req.replies
 		.map((r) => r.text)
 		.filter(Boolean)
@@ -308,6 +320,58 @@ const TurnItem = memo(function TurnItem({
 							<InsertionBubble key={item.insertId ?? `tail-${insIdx}`} item={item} />
 						))}
 				</div>
+				{outputs.length > 0 && (
+					<ul className="turn-outputs" aria-label="产出文件">
+						{outputs.map((file) => {
+							const downloadHref = outputUrl(currentId, file.id);
+							return (
+								<li key={file.id} className="output-entry" data-deleted={file.deleted ? "true" : undefined}>
+									<span className="output-badge" data-format={file.format}>
+										{file.format.toUpperCase()}
+									</span>
+									<div className="output-info">
+										<span className="output-name">{file.name}</span>
+										<span className="output-meta">
+											{file.deleted ? "文件已删除" : formatFileSize(file.size)}
+										</span>
+									</div>
+									{!file.deleted && (
+										<div className="output-actions">
+											{file.format === "html" && (
+												<button
+													type="button"
+													className="output-command"
+													aria-label={`预览 ${file.name}`}
+													onClick={() => onPreviewOutput(file)}
+												>
+													预览
+												</button>
+											)}
+											<a
+												className="output-command"
+												href={downloadHref}
+												download={file.name}
+												aria-label={`下载 ${file.name}`}
+											>
+												下载
+											</a>
+											{!archived && (
+												<button
+													type="button"
+													className="output-command output-command-danger"
+													aria-label={`删除 ${file.name}`}
+													onClick={(event) => onDeleteOutputClick(file, event.currentTarget)}
+												>
+													删除
+												</button>
+											)}
+										</div>
+									)}
+								</li>
+							);
+						})}
+					</ul>
+				)}
 				{showActivity && (
 					<output className="reply-activity" aria-live="polite">
 						<span className="reply-activity-dot" aria-hidden="true" />

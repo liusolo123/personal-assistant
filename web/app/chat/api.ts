@@ -38,6 +38,10 @@ export function attachmentUrl(threadId: string, fileId: string): string {
 	return sessionPath(`${threadApiPath(threadId)}/attachments/${encodeURIComponent(fileId)}`);
 }
 
+export function outputUrl(threadId: string, fileId: string, preview = false): string {
+	return sessionPath(`${threadApiPath(threadId)}/outputs/${encodeURIComponent(fileId)}${preview ? "?preview=1" : ""}`);
+}
+
 export function formatFileSize(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;

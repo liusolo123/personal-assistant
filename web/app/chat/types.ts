@@ -40,6 +40,16 @@ export type HistoryAttachment = {
 	deleted?: boolean;
 };
 
+export type OutputFileFormat = "md" | "html" | "pdf";
+
+export type OutputFileItem = {
+	id: string;
+	name: string;
+	format: OutputFileFormat;
+	size: number;
+	deleted?: boolean;
+};
+
 export type ChatRequest = {
 	seq?: number;
 	requestId: string;
@@ -51,6 +61,7 @@ export type ChatRequest = {
 	replies: ReplyPart[];
 	insertions?: InsertionItem[];
 	attachments?: HistoryAttachment[];
+	outputs?: OutputFileItem[];
 };
 
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
