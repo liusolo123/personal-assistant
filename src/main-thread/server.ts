@@ -33,7 +33,8 @@ try {
 			process.exit(1);
 		},
 	});
-	const server = await listenMainThread(directory, socket ?? port, auth);
+	// The shared entrance authenticates requests before forwarding them over an OS-protected socket.
+	const server = await listenMainThread(directory, socket ?? port, auth, { trustProxyAuth: socket !== undefined });
 	if (socket) chmodSync(socket, 0o660);
 	const address = server.address();
 	console.log(

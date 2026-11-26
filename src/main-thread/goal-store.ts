@@ -78,6 +78,18 @@ export class GoalStore {
 		return this.#db.prepare("SELECT id, title, area, state FROM goals WHERE id = ?").get(id) as Goal | undefined;
 	}
 
+	editGoal(id: string, title: string, area: string | null): "saved" | "unchanged" | "missing" | "conflict" {
+		const goal = this.goalById(id);
+		if (!goal) return "missing";
+		if (goal.title === title && goal.area === area) return "unchanged";
+		const named = this.#activeGoalNamed(title);
+		if (named && named.id !== id) return "conflict";
+		this.#db
+			.prepare("UPDATE goals SET title = ?, title_key = ?, area = ? WHERE id = ?")
+			.run(title, key(title), area, id);
+		return "saved";
+	}
+
 	goals(): Goal[] {
 		return this.#db.prepare("SELECT id, title, area, state FROM goals ORDER BY state, rowid").all() as Goal[];
 	}

@@ -26,9 +26,10 @@ export async function listenMainThread(
 	threads: MainThread | ThreadDirectory,
 	address: number | string,
 	auth?: WebAuth,
+	options: { trustProxyAuth?: boolean } = {},
 ) {
 	const server = createServer((request, response) => {
-		void route(threads, request, response, auth).catch((error: unknown) => {
+		void route(threads, request, response, auth, options.trustProxyAuth === true).catch((error: unknown) => {
 			console.error("assistant: thread request failed", error);
 			if (response.headersSent) response.destroy();
 			else json(response, 500, { error: "会话暂时不可用。" });
@@ -51,12 +52,14 @@ async function route(
 	request: IncomingMessage,
 	response: ServerResponse,
 	auth: WebAuth | undefined,
+	trustProxyAuth: boolean,
 ): Promise<void> {
 	if (!auth && request.headers["x-assistant-form-auth"] === "required") {
 		return json(response, 503, { error: "网页登录暂不可用。" });
 	}
 	const session = await auth?.authorize(request, response);
 	if (session === false) return;
+	const searchGrant = auth && session ? () => auth.isCurrent(session) : trustProxyAuth ? () => true : undefined;
 	const url = request.url ?? "";
 	const directory = threads instanceof ThreadDirectory ? threads : undefined;
 	const attachmentRoute = /^\/api\/(?:main|threads\/([0-9a-f-]{36}))\/attachments\/([a-zA-Z0-9_-]{1,128})$/.exec(url);
@@ -205,7 +208,7 @@ async function route(
 			body.requestId,
 			includeAttachments,
 			(text) => resolveHistoryRequest(text, id, directory?.list() ?? []),
-			auth && session ? () => auth.isCurrent(session) : undefined,
+			searchGrant,
 		);
 		if (outcome.kind === "accepted") json(response, 202, outcome.receipt);
 		else if (outcome.kind === "missing") json(response, 404, { error: "找不到要重新发送的原消息。" });
@@ -277,7 +280,7 @@ async function route(
 		body.text,
 		history.kind === "lookup" ? history.request : undefined,
 		digest,
-		auth && session ? () => auth.isCurrent(session) : undefined,
+		searchGrant,
 	);
 	if (accepted) json(response, 202, accepted);
 	else json(response, 409, { error: "附件尚未全部上传，或暂存已经过期。请重新上传后发送。" });
@@ -414,9 +417,21 @@ async function manageGoals(directory: ThreadDirectory, url: URL, request: Incomi
 		if (store.addTracker(name, body.rule) === "exists") return json(response, 409, { error: "已存在同名追踪项。" });
 		return json(response, 201, { name });
 	}
-	const goal = /^\/api\/goals\/([0-9a-f-]{36})\/(state|references)$/.exec(path);
+	const goal = /^\/api\/goals\/([0-9a-f-]{36})\/(state|references|edit)$/.exec(path);
 	if (goal) {
 		const [, id, operation] = goal;
+		if (operation === "edit") {
+			const title = "title" in body && typeof body.title === "string" ? body.title.trim() : "";
+			const area =
+				"area" in body && body.area !== null ? (typeof body.area === "string" ? body.area.trim() : "") : null;
+			if (!validGoalName(title) || (area !== null && !validGoalName(area))) {
+				return json(response, 400, { error: "目标名称和选填领域须为 1 到 60 个字符。" });
+			}
+			const result = store.editGoal(id, title, area);
+			if (result === "missing") return json(response, 404, { error: "目标不存在。" });
+			if (result === "conflict") return json(response, 409, { error: "已有同名进行中的目标。" });
+			return json(response, 200, { id, title, area, changed: result === "saved" });
+		}
 		if (operation === "state") {
 			if (!("state" in body) || (body.state !== "active" && body.state !== "ended")) {
 				return json(response, 400, { error: "请指定结束或恢复。" });

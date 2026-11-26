@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261125-web-polish-02` |
+| 当前发布 | `/opt/personal-assistant/releases/20261126-goals-management-01` |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -362,3 +362,20 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（1 个队列）全部空闲；停服备份位于 `/var/backups/personal-assistant/web-polish-02-20261125T143626Z/`（双账号归档、`previous-release` 与 `state.sha256` 均已校验，排除 `pi/` 与 `web-auth.db*`）。
 - 上线后 3 个服务均为 `active` 且无错误日志；公网 `/`、`/goals`、`/memory` 返回 `303` 跳登录，`/login` 返回 `200`，匿名 `/api/main` 与新版静态资源 `/assets/index-7HrZ0oft.js`、`/assets/index-BlaH8m49.css` 返回 `401`。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261125-web-polish-01` 后重启，不覆盖数据目录。
+
+## 26. 共享入口搜索授权修复上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-search-auth-fix-01`，上一版 `/opt/personal-assistant/releases/20261125-web-polish-02` 保留。仅修改后端 HTTP 搜索授权传递、服务入口及对应回归测试；未修改前端、依赖、数据格式、systemd、Nginx、模型或 AnySearch 配置。
+- 根因是共享入口在公共进程完成认证后经 Unix Socket 转发，账号后端没有 Cookie 会话，导致消息和重新发送均未取得 `searchGrant`；搜索工具虽注册，但在派发 AnySearch 请求前返回未授权。修复为仅对由 `ASSISTANT_BACKEND_SOCKET` 启用的受保护私有后端显式信任共享入口认证，原有 Cookie 会话校验及无认证模式不变。
+- 新增共享入口 → Unix Socket → 主会话/旁聊 → AnySearch 的真实链路回归测试，修复前复现失败，修复后通过。本地 `npm run check` 通过；完整 `npm test` 共 155 项，154 项通过、0 失败，既有 Bubblewrap 工作区测试因本机为 macOS 跳过 1 项。
+- 切换前后双账号全部队列均为空闲；停服备份位于 `/var/backups/personal-assistant/search-auth-fix-20261125T160051Z/`，包含双账号状态归档、`previous-release` 和已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`。
+- 上线后 3 个服务均为 `active`，双账号本机快照返回 `200`；公网 `/`、`/goals`、`/memory` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/goals`、`/api/memory` 返回 `401`。用户随后完成生产搜索验收并确认通过，服务日志观察到 3 次 `web` 调用均为 `error: null`；验收消息由用户发送，不记录查询词或聊天正文。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261125-web-polish-02` 后重启，不覆盖数据目录；回退会重新引入共享入口下搜索未授权的问题。
+
+## 27. 目标管理条目与独立详情上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-goals-management-01`，上一版 `/opt/personal-assistant/releases/20261126-search-auth-fix-01` 保留。按已确认 Demo 将 `/goals` 改为目标与追踪项条目列表及独立详情页，移除页面新建目标、追踪项入口（创建仍通过对话工具），保留关联、资料、训练记录、统计口径和暂停管理；新增 `POST /api/goals/:id/edit` 修改已有目标名称与领域，无数据库迁移。同步保留上一版的共享入口搜索授权修复，设计决策记录为 [ADR 0023](adr/0023-goal-list-and-detail-management.md)。
+- 本地 `npm run check`、`npm run build:web` 通过；完整 `npm test` 共 156 项，155 项通过、0 失败，既有 Bubblewrap 工作区测试因本机为 macOS 跳过 1 项。列表、目标详情和追踪详情在 1440、768、390px 下均为 0 FAIL / 0 WARN；12 项目标测试含对话创建、目标编辑、关联、周切换、暂停及训练记录浏览器操作。
+- 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（1 个队列）全部空闲；停服备份位于 `/var/backups/personal-assistant/goals-management-20261125T163407Z/`（双账号归档、`previous-release` 与 `state.sha256` 均已校验，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 3 个服务均为 `active`，双账号本机快照正常且队列空闲；公网 `/`、`/goals`、`/memory` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/goals`、`/api/memory`、新版 `/assets/goals-CGRXsi_2.js` 与 `/pi/auth.json` 均返回 `401`。本机对不存在目标调用编辑路由返回 `404`，未向生产会话、目标或训练记录写入测试数据；近 3 分钟无错误日志。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-search-auth-fix-01` 后重启，不覆盖数据目录。回退会移除新版目标管理界面及目标编辑接口，但保留共享入口搜索授权修复。

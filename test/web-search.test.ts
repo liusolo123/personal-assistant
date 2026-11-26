@@ -18,6 +18,8 @@ import { Value } from "typebox/value";
 import { anySearch, configuredSearch } from "../src/main-thread/anysearch.ts";
 import { listenMainThread } from "../src/main-thread/http.ts";
 import { openPiSession } from "../src/main-thread/pi-session.ts";
+import { listenSharedWeb } from "../src/main-thread/shared-web.ts";
+import { SharedWebAuthStore } from "../src/main-thread/shared-web-auth-store.ts";
 import { ThreadDirectory } from "../src/main-thread/thread-directory.ts";
 import { WebAuth } from "../src/main-thread/web-auth.ts";
 import { WebAuthStore } from "../src/main-thread/web-auth-store.ts";
@@ -183,6 +185,26 @@ test("search sends only public keywords, streams citations, and preserves citati
 		assert(!saved.includes("javascript:"));
 	}
 	assert.doesNotMatch(app.logs(), /北京天气|上海 今日|private@example|RAW_UPSTREAM|test-anysearch-key/);
+});
+
+test("the shared entrance authorizes search through private sockets", async (t) => {
+	const app = await start(t, { mode: "shared" });
+	const side = await app.request("/api/threads", { title: "共享旁聊" });
+	assert.equal(side.status, 201);
+	const created = await side.json();
+	assert(created && typeof created === "object" && "id" in created && typeof created.id === "string");
+	for (const [path, text] of [
+		["/api/main", weatherRequest],
+		[`/api/threads/${created.id}`, "今天上海天气怎么样？"],
+	] as const) {
+		const { history } = await app.chat(path, text);
+		assert(history.includes(citation));
+		assert(!history.includes("未授权公开网页搜索"));
+	}
+	assert.deepEqual(
+		app.calls.map(({ query }) => query),
+		["北京天气", "上海 今日 天气"],
+	);
 });
 
 test("permission, no-network, and the three-query budget gate outbound calls", async (t) => {
@@ -493,7 +515,7 @@ test("stop cancels a pending page extraction without retaining page evidence", a
 
 async function start(
 	t: TestContext,
-	options: { mode?: "disabled"; hold?: string[]; fail?: "directory" | "vertical" } = {},
+	options: { mode?: "disabled" | "shared"; hold?: string[]; fail?: "directory" | "vertical" } = {},
 ) {
 	const dataDir = await mkdtemp(join(tmpdir(), "assistant-search-"));
 	const logs = t.mock.method(console, "info", () => {});
@@ -648,6 +670,11 @@ async function start(
 	await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 	const store = new WebAuthStore(join(dataDir, "web-auth.db"));
 	await store.setPassword("testing1234");
+	const sharedStore = options.mode === "shared" ? new SharedWebAuthStore(join(dataDir, "shared-auth.db")) : undefined;
+	if (sharedStore) {
+		store.close();
+		sharedStore.importAssistant(join(dataDir, "web-auth.db"));
+	}
 	const directory = await ThreadDirectory.open({
 		dataDir,
 		search: options.mode === "disabled" ? undefined : anySearch(key, address(upstream), holds.size ? 8000 : 250),
@@ -784,11 +811,18 @@ async function start(
 			return session;
 		},
 	});
-	const server = await listenMainThread(directory, 0, new WebAuth(store, origin));
+	const socketPath = join(dataDir, "backend.sock");
+	const backend = sharedStore
+		? await listenMainThread(directory, socketPath, undefined, { trustProxyAuth: true })
+		: undefined;
+	const server = sharedStore
+		? await listenSharedWeb(sharedStore, origin, new Map([["assistant", socketPath]]), 0)
+		: await listenMainThread(directory, 0, new WebAuth(store, origin));
 	t.after(async () => {
-		await Promise.all([close(server), close(upstream)]);
+		await Promise.all([close(server), close(upstream), ...(backend ? [close(backend)] : [])]);
 		await directory.close();
-		store.close();
+		if (sharedStore) sharedStore.close();
+		else store.close();
 		await rm(dataDir, { recursive: true, force: true });
 	});
 	const login = await fetch(`${address(server)}/login`, {
@@ -800,9 +834,16 @@ async function start(
 	assert.equal(login.status, 303);
 	const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
 	assert(cookie);
+	let prefix = "";
+	if (sharedStore) {
+		const page = await fetch(`${address(server)}/`, { headers: { cookie } });
+		const secret = /name="assistant-session" content="([a-f0-9]{64})"/.exec(await page.text())?.[1];
+		assert(secret);
+		prefix = `/_session/${secret}`;
+	}
 	let sequence = 0;
 	const request = (path: string, body?: object, role?: "guest") =>
-		fetch(`${address(server)}${path}`, {
+		fetch(`${address(server)}${prefix}${path}`, {
 			headers: { origin, cookie: role === "guest" ? "" : cookie, "Content-Type": "application/json" },
 			method: body ? "POST" : "GET",
 			body: body ? JSON.stringify(body) : undefined,

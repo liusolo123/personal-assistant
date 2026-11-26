@@ -370,6 +370,46 @@ test("quoted or invented requests do not authorize a write; unsupported metrics 
 	assert.deepEqual(await app.proposals("main"), []);
 });
 
+test("goal titles and areas can be edited without changing state or references", async (t) => {
+	const dir = await temp(t);
+	const app = await start(t, dir);
+	const created = (await app.api("/api/goals", { title: "备战半马", area: "运动" })) as { id: string };
+	const other = (await app.api("/api/goals", { title: "阅读计划", area: "学习" })) as { id: string };
+	await app.api("/api/goals/trackers", { name: "每周跑步", rule: "all" }, 201);
+	const initial = await app.goals();
+	await app.api(`/api/goals/${created.id}/references`, {
+		kind: "tracker",
+		id: initial.trackers[0].id,
+		action: "link",
+	});
+	await app.api(`/api/goals/${created.id}/edit`, { title: "", area: null }, 400);
+	await app.api(`/api/goals/${created.id}/edit`, { title: "阅读计划", area: "学习" }, 409);
+	await app.api(`/api/goals/${created.id}/edit`, { title: "备战半马", area: "运动" }, 200);
+	assert.deepEqual(await app.api(`/api/goals/${created.id}/edit`, { title: "半程马拉松", area: "健康" }), {
+		id: created.id,
+		title: "半程马拉松",
+		area: "健康",
+		changed: true,
+	});
+	const after = await app.goals();
+	assert.equal(after.goals[0].title, "半程马拉松");
+	assert.equal(after.goals[0].area, "健康");
+	assert.equal(after.goals[0].state, "active");
+	assert.deepEqual(after.goals[0].trackerIds, [initial.trackers[0].id]);
+	assert.equal(after.goals[1].title, "阅读计划");
+	await app.api(`/api/goals/${other.id}/edit`, { title: "阅读与复盘", area: null }, 200);
+	await app.api("/api/goals/00000000-0000-4000-8000-000000000000/edit", { title: "不存在" }, 404);
+	await app.stop();
+	const restarted = await start(t, dir);
+	assert.deepEqual(
+		(await restarted.goals()).goals.map(({ title, area }) => ({ title, area })),
+		[
+			{ title: "半程马拉松", area: "健康" },
+			{ title: "阅读与复盘", area: null },
+		],
+	);
+});
+
 test("goal materials can be saved and deleted individually without affecting goal state or links", async (t) => {
 	const dir = await temp(t);
 	const app = await start(t, dir);
@@ -453,6 +493,10 @@ test(
 		);
 		assert.equal(await browser.evaluate('Boolean(document.querySelector("#goals-empty"))'), true);
 		assert.equal(await browser.evaluate("Boolean(document.querySelector('a[href=\"/memory\"]'))"), true);
+		assert.equal(await browser.evaluate('Boolean(document.querySelector("#open-new-goal"))'), false);
+		assert.equal(await browser.evaluate('Boolean(document.querySelector("#open-new-tracker"))'), false);
+		await browser.evaluate('document.querySelector("#trackers .entry-row").click()');
+		await browser.waitFor('Boolean(document.querySelector("#tracker-detail"))', 5000, "tracker detail");
 		await browser.evaluate('document.querySelector("#prev-week").click()');
 		await browser.waitFor(
 			'document.querySelector(".goal-count")?.textContent === "已记录 1 次"',
@@ -461,7 +505,7 @@ test(
 		);
 		assert.equal(await browser.evaluate('Boolean(document.querySelector("#current-week"))'), true);
 		await browser.evaluate('document.querySelector("button[aria-label^=修改]").click()');
-		await browser.waitFor('document.querySelector("#edit-tracker-dialog")?.open', 5000, "edit rule modal");
+		await browser.waitFor('Boolean(document.querySelector("#edit-tracker-form"))', 5000, "edit rule form");
 		await browser.evaluate(`{
 			const select = document.querySelector("#edit-tracker-rule");
 			const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
@@ -474,12 +518,22 @@ test(
 			5000,
 			"recomputed week",
 		);
-		await browser.evaluate('document.querySelector("#open-new-goal").click()');
-		await browser.waitFor('document.querySelector("#new-goal-dialog")?.open', 5000, "new goal modal");
-		await browser.evaluate('document.querySelector("#goal-title").focus()');
-		await browser.insertText("备战半马");
-		await browser.evaluate('document.querySelector("#goal-form button[type=submit]").click()');
+		assert.match(await app.manage("main", "browser-goal", { kind: "create_goal", title: "备战半马" }), /已创建/);
+		const createdGoal = (await app.goals()).goals.find(({ title }) => title === "备战半马");
+		assert(createdGoal);
+		await browser.open("about:blank");
+		await browser.open(`${app.url}/goals#/goals/${createdGoal.id}`);
 		await browser.waitFor('document.querySelector("#goal-name")?.textContent === "备战半马"', 5000, "goal created");
+		await browser.evaluate('document.querySelector("#edit-goal").click()');
+		await browser.waitFor('Boolean(document.querySelector("#edit-goal-form"))', 5000, "edit goal form");
+		await browser.evaluate('document.querySelector("#edit-goal-title").select()');
+		await browser.insertText("备战半程马拉松");
+		await browser.evaluate('document.querySelector("#save-goal-edit").click()');
+		await browser.waitFor(
+			'document.querySelector("#goal-name")?.textContent === "备战半程马拉松"',
+			5000,
+			"goal edited",
+		);
 		await browser.evaluate(`{
 			const picker = document.querySelector("#reference-tracker-picker");
 			const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
@@ -493,7 +547,7 @@ test(
 			"tracker linked",
 		);
 		await browser.evaluate('document.querySelector("#open-new-material").click()');
-		await browser.waitFor('document.querySelector("#new-material-dialog")?.open', 5000, "new material modal");
+		await browser.waitFor('Boolean(document.querySelector("#material-form"))', 5000, "new material form");
 		await browser.evaluate('document.querySelector("#material-text").focus()');
 		await browser.insertText("12 周半马配速计划");
 		await browser.evaluate('document.querySelector("#material-form button[type=submit]").click()');
@@ -506,17 +560,26 @@ test(
 		await browser.waitFor('document.querySelector("#delete-material-dialog")?.open', 5000, "delete material modal");
 		await browser.evaluate('document.querySelector("#confirm-delete-material").click()');
 		await browser.waitFor('Boolean(document.querySelector("#materials-empty"))', 5000, "material deleted");
-		await browser.evaluate('document.querySelector("#workouts button").click()');
+		await browser.evaluate('document.querySelector("#prev-week").click()');
 		await browser.waitFor(
-			'document.querySelector("#workouts")?.textContent.includes("已关联当前目标")',
+			'document.querySelector("#workouts button[aria-label^=关联到目标]")',
 			5000,
-			"workout linked",
+			"workout link button",
 		);
+		await browser.evaluate('document.querySelector("#workouts button[aria-label^=关联到目标]").click()');
+		await browser.waitFor('document.querySelector("#workouts button[aria-label^=解除关联]")', 5000, "workout linked");
 		await browser.evaluate('document.querySelector("#change-goal-state").click()');
-		await browser.waitFor('document.querySelector("#goal-state")?.textContent === "已结束"', 5000, "ended goal");
+		await browser.waitFor(
+			'document.querySelector("#goal-state")?.textContent.startsWith("已结束")',
+			5000,
+			"ended goal",
+		);
 		assert.equal(await browser.evaluate('document.querySelector(".goal-count").textContent'), "已记录 2 次");
 		await browser.evaluate('document.querySelector("#goal-references button[aria-label^=解除关联]").click()');
 		await browser.waitFor('document.querySelector("#reference-tracker-picker")', 5000, "tracker unlinked");
+		const trackerId = (await app.goals()).trackers[0].id;
+		await browser.evaluate(`location.hash = "/trackers/${trackerId}"`);
+		await browser.waitFor('Boolean(document.querySelector("#tracker-detail"))', 5000, "tracker detail after unlink");
 		await browser.evaluate('document.querySelector("#current-week").click()');
 		await browser.waitFor(
 			'document.querySelector(".goal-count")?.textContent === "已记录 0 次"',
@@ -569,6 +632,8 @@ test("workouts can be edited and deleted via API and browser while recomputing t
 		t.after(() => browser.close());
 		await browser.setViewport(390, 844);
 		await browser.open(`${app.url}/goals`);
+		await browser.waitFor('document.querySelector("#trackers .entry-row")', 5000, "tracker entry");
+		await browser.evaluate('document.querySelector("#trackers .entry-row").click()');
 		await browser.waitFor(
 			'document.querySelector("#workouts button[aria-label^=编辑训练记录]")',
 			5000,
