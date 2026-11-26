@@ -159,6 +159,16 @@ export class AttachmentStore {
 		return true;
 	}
 
+	hasStagedImages(requestId: string): boolean {
+		return (
+			this.#db
+				.prepare(
+					"SELECT 1 FROM attachments WHERE request_id = ? AND sent = 0 AND format IN ('png', 'jpeg', 'webp') LIMIT 1",
+				)
+				.get(requestId) !== undefined
+		);
+	}
+
 	forRequest(requestId: string): Attachment[] {
 		return (
 			this.#db

@@ -3,7 +3,7 @@ import { sessionPath, sessionToken } from "../shared/session.ts";
 import { useTheme } from "../shared/theme.ts";
 import type { ThreadRow } from "./types.ts";
 
-export type AppView = "chat" | "goals" | "memory";
+export type AppView = "chat" | "goals" | "memory" | "admin";
 
 type SidebarProps = {
 	open: boolean;
@@ -16,8 +16,9 @@ type SidebarProps = {
 	continueDisabled: boolean;
 	panelNotice: string;
 	logoutVisible: boolean;
+	isAdmin: boolean;
 	onClose: () => void;
-	onNavigate: (view: "goals" | "memory") => void;
+	onNavigate: (view: "goals" | "memory" | "admin") => void;
 	onSwitchThread: (id: string, title?: string) => void;
 	onOpenThreadDialog: (action: "create" | "continue" | "rename", title: string, initial?: string) => void;
 	onArchiveThread: () => void;
@@ -34,6 +35,7 @@ export function Sidebar({
 	continueDisabled,
 	panelNotice,
 	logoutVisible,
+	isAdmin,
 	onClose,
 	onNavigate,
 	onSwitchThread,
@@ -45,7 +47,7 @@ export function Sidebar({
 	const archivedThreadRows = threads.filter(({ state }) => state === "archived");
 	const isChat = activeView === "chat";
 
-	function handleNavClick(event: MouseEvent<HTMLAnchorElement>, target: "goals" | "memory") {
+	function handleNavClick(event: MouseEvent<HTMLAnchorElement>, target: "goals" | "memory" | "admin") {
 		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
 		event.preventDefault();
 		onNavigate(target);
@@ -208,6 +210,22 @@ export function Sidebar({
 						长期记忆
 					</a>
 				</li>
+				{isAdmin && (
+					<li>
+						<a
+							className="panel-action admin-link"
+							href="/admin"
+							aria-current={activeView === "admin" ? "page" : undefined}
+							onClick={(event) => handleNavClick(event, "admin")}
+						>
+							<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+								<path d="M12 3 4 7v5c0 5 3.5 8.5 8 9.5 4.5-1 8-4.5 8-9.5V7l-8-4Z" />
+								<path d="M9.5 12.5 11 14l3.5-3.5" />
+							</svg>
+							管理后台
+						</a>
+					</li>
+				)}
 				<li>
 					<button
 						type="button"

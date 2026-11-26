@@ -13,6 +13,7 @@ import { validDay } from "./goal-calendar.ts";
 import { resolveHistoryRequest } from "./history-request.ts";
 import { MainThread, maxPageLimit } from "./main-thread.ts";
 import type { MemoryStore } from "./memory-store.ts";
+import { type EffectiveUserPolicy, validThinkingLevel } from "./model-policy.ts";
 import { streamDirectory, streamMainThread } from "./sse.ts";
 import { ThreadDirectory } from "./thread-directory.ts";
 import { validTitle } from "./thread-tool.ts";
@@ -62,6 +63,20 @@ async function route(
 	const searchGrant = auth && session ? () => auth.isCurrent(session) : trustProxyAuth ? () => true : undefined;
 	const url = request.url ?? "";
 	const directory = threads instanceof ThreadDirectory ? threads : undefined;
+	if (trustProxyAuth && directory && url.startsWith("/_internal/")) {
+		if (request.method === "GET" && url === "/_internal/bootstrap-model") {
+			const info = await directory.bootstrapModelInfo();
+			return json(response, 200, { info: info ?? null });
+		}
+		if (request.method === "PUT" && url === "/_internal/model-policy") {
+			const body = await readBody(request, response);
+			if (body === undefined) return;
+			if (!isEffectivePolicy(body)) return json(response, 400, { error: "invalid model policy" });
+			await directory.applyModelPolicy(body);
+			return json(response, 200, { ok: true, version: directory.models?.version ?? 0 });
+		}
+		return json(response, 404, { error: "not found" });
+	}
 	const attachmentRoute = /^\/api\/(?:main|threads\/([0-9a-f-]{36}))\/attachments\/([a-zA-Z0-9_-]{1,128})$/.exec(url);
 	if (attachmentRoute) {
 		const id = attachmentRoute[1] ?? "main";
@@ -96,13 +111,21 @@ async function route(
 	const parsedUrl = new URL(url, "http://localhost");
 	const pathname = parsedUrl.pathname;
 	const match =
-		/^\/api\/(main|threads\/([0-9a-f-]{36}))(?:\/(events|messages|insert|stop|resend|rename|archive|restore|confirm))?$/.exec(
+		/^\/api\/(main|threads\/([0-9a-f-]{36}))(?:\/(events|messages|insert|stop|resend|rename|archive|restore|confirm|model))?$/.exec(
 			pathname,
 		);
 	const action = match?.[3];
 	const id = match?.[2] ?? "main";
 	const getThread = () => (threads instanceof MainThread ? (id === "main" ? threads : undefined) : threads.thread(id));
 	if (request.method === "GET") {
+		if (url === "/api/session") {
+			json(response, 200, { username: "assistant", isAdmin: false });
+			return;
+		}
+		if (url === "/api/models") {
+			json(response, 200, directory?.models?.publicState() ?? { defaultModelKey: null, models: [] });
+			return;
+		}
 		if (url === "/api/threads") {
 			json(response, 200, directory?.list() ?? [{ id: "main", title: "主会话", state: "active" }]);
 			return;
@@ -140,7 +163,15 @@ async function route(
 		(action === "rename" || action === "archive" || action === "restore" || action === "confirm");
 	if (
 		request.method !== "POST" ||
-		!(create || manage || action === "messages" || action === "insert" || action === "stop" || action === "resend")
+		!(
+			create ||
+			manage ||
+			action === "messages" ||
+			action === "insert" ||
+			action === "stop" ||
+			action === "resend" ||
+			action === "model"
+		)
 	) {
 		json(response, 404, { error: "not found" });
 		return;
@@ -181,6 +212,31 @@ async function route(
 		json(response, 404, { error: "会话不存在。" });
 		return;
 	}
+	if (action === "model") {
+		if (directory?.info(id)?.state === "archived") {
+			json(response, 409, { error: "旁聊已归档，请先恢复。" });
+			return;
+		}
+		if (
+			!body ||
+			typeof body !== "object" ||
+			!("modelKey" in body) ||
+			typeof body.modelKey !== "string" ||
+			("thinkingLevel" in body && body.thinkingLevel !== undefined && !validThinkingLevel(body.thinkingLevel))
+		) {
+			json(response, 400, { error: "请选择有效的模型与思考强度。" });
+			return;
+		}
+		const outcome = thread.setModelSelection(
+			body.modelKey,
+			"thinkingLevel" in body && validThinkingLevel(body.thinkingLevel) ? body.thinkingLevel : undefined,
+		);
+		if (outcome.kind === "unavailable") json(response, 503, { error: "模型策略暂时不可用。" });
+		else if (outcome.kind === "invalid_model") json(response, 409, { error: "所选模型当前不可用。" });
+		else if (outcome.kind === "invalid_thinking") json(response, 400, { error: "当前模型不支持该思考强度。" });
+		else if (outcome.kind === "updated") json(response, 200, outcome.selection);
+		return;
+	}
 	if (action === "stop") {
 		if (!hasRequestId(body)) json(response, 400, { error: "expected the active requestId" });
 		else if (thread.stop(body.requestId)) json(response, 202, { requestId: body.requestId, status: "stopping" });
@@ -203,6 +259,26 @@ async function route(
 			return;
 		}
 		const includeAttachments = "includeAttachments" in body ? (body.includeAttachments as boolean) : true;
+		if (directory?.models) {
+			const selection = thread.modelSelection();
+			const effective = selection?.effectiveModelKey
+				? directory.models.findModel(selection.effectiveModelKey)
+				: undefined;
+			if (!effective) {
+				json(response, 409, { error: "当前暂无可用模型，请联系管理员配置后再试。" });
+				return;
+			}
+			if (
+				includeAttachments &&
+				thread.attachments
+					.forRequest(body.sourceRequestId)
+					.some((file) => file.format === "png" || file.format === "jpeg" || file.format === "webp") &&
+				!effective.supportsImages
+			) {
+				json(response, 409, { error: "当前模型不支持图片输入，请切换支持图片的模型或仅重发文字。" });
+				return;
+			}
+		}
 		const outcome = thread.resend(
 			body.sourceRequestId,
 			body.requestId,
@@ -269,6 +345,20 @@ async function route(
 	if (receipt) {
 		json(response, 202, receipt);
 		return;
+	}
+	if (directory?.models) {
+		const selection = thread.modelSelection();
+		const effective = selection?.effectiveModelKey
+			? directory.models.findModel(selection.effectiveModelKey)
+			: undefined;
+		if (!effective) {
+			json(response, 409, { error: "当前暂无可用模型，请联系管理员配置后再试。" });
+			return;
+		}
+		if (digest && thread.attachments.hasStagedImages(body.requestId) && !effective.supportsImages) {
+			json(response, 409, { error: "当前模型不支持图片输入，请切换支持图片的模型或移除图片。" });
+			return;
+		}
 	}
 	const history = resolveHistoryRequest(body.text, id, directory?.list() ?? []);
 	if (history.kind === "clarify") {
@@ -683,4 +773,16 @@ function parsePageQuery(params: URLSearchParams): { before?: number; limit?: num
 	const limit = parsePositive("limit");
 	if (before === null || limit === null || (limit !== undefined && limit > maxPageLimit)) return;
 	return { before, limit };
+}
+
+function isEffectivePolicy(value: unknown): value is EffectiveUserPolicy {
+	if (!value || typeof value !== "object") return false;
+	const candidate = value as Partial<EffectiveUserPolicy>;
+	return (
+		typeof candidate.version === "number" &&
+		typeof candidate.configured === "boolean" &&
+		(candidate.defaultModelKey === null || typeof candidate.defaultModelKey === "string") &&
+		Array.isArray(candidate.providers) &&
+		Array.isArray(candidate.models)
+	);
 }

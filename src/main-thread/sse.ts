@@ -21,9 +21,13 @@ export function streamDirectory(
 			if (!directory) return () => {};
 			const threads = directory.subscribe(() => send("directory", directory.list()));
 			const goals = directory.subscribeToGoalProposals(() => send("goal-proposals", {}));
+			const models = directory.subscribeToModels(() => {
+				if (directory.models) send("models", directory.models.publicState());
+			});
 			return () => {
 				threads();
 				goals();
+				models();
 			};
 		},
 		authorized,

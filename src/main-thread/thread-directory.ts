@@ -12,6 +12,7 @@ import { MainThread } from "./main-thread.ts";
 import { memoryContext } from "./memory-context.ts";
 import { MemoryStore } from "./memory-store.ts";
 import { memoryTool } from "./memory-tool.ts";
+import { type EffectiveUserPolicy, ModelPolicyManager, readBootstrapModel } from "./model-policy.ts";
 import { openPiSession } from "./pi-session.ts";
 import { ReplySlots } from "./reply-slots.ts";
 import { hasPendingRequests } from "./request-store.ts";
@@ -36,6 +37,8 @@ type Options = {
 	dataDir: string;
 	onFatal: (error: unknown) => void;
 	enableWorkspaceTools?: boolean;
+	enableModelPolicy?: boolean;
+	modelSelection?: string;
 	search?: SearchClient;
 	timeZone?: string;
 	now?: () => number;
@@ -71,6 +74,7 @@ export class ThreadDirectory {
 	readonly #evictTimer: NodeJS.Timeout;
 	#memory: MemoryStore | undefined;
 	#goals: GoalStore | undefined;
+	#models: ModelPolicyManager | undefined;
 	#closing = false;
 
 	private constructor(options: Options) {
@@ -111,6 +115,12 @@ export class ThreadDirectory {
 	static async open(options: Options): Promise<ThreadDirectory> {
 		const directory = new ThreadDirectory(options);
 		try {
+			if (!options.openSession || options.enableModelPolicy) {
+				directory.#models = await ModelPolicyManager.open(
+					directory.#dataDir,
+					options.modelSelection ?? process.env.ASSISTANT_MODEL,
+				);
+			}
 			await directory.#worker("main", null);
 			// Open only side threads with unfinished work on startup; others open lazily on demand (ADR 0021).
 			for (const thread of directory.#rows()) {
@@ -162,6 +172,23 @@ export class ThreadDirectory {
 
 	get goals(): GoalStore | undefined {
 		return this.#closing ? undefined : this.#goals;
+	}
+
+	get models(): ModelPolicyManager | undefined {
+		return this.#closing ? undefined : this.#models;
+	}
+
+	subscribeToModels(listener: () => void): () => void {
+		return this.#models ? this.#models.subscribe(listener) : () => {};
+	}
+
+	async applyModelPolicy(policy: EffectiveUserPolicy): Promise<void> {
+		if (!this.#models || this.#closing) return;
+		await this.#models.applyPolicy(policy);
+	}
+
+	async bootstrapModelInfo() {
+		return readBootstrapModel(this.#dataDir, this.#options.modelSelection ?? process.env.ASSISTANT_MODEL);
 	}
 
 	subscribeToGoalProposals(listener: () => void): () => void {
@@ -312,6 +339,7 @@ export class ThreadDirectory {
 					threadId: id,
 					workspaceEnabled: this.#options.enableWorkspaceTools,
 					searchEnabled: this.#options.search !== undefined,
+					modelPolicy: this.#models,
 					slots: this.#slots,
 					now: this.#options.now,
 					onFatal: this.#options.onFatal,
@@ -392,9 +420,13 @@ export class ThreadDirectory {
 							? workspaceTools(join(this.#dataDir, "workspaces", id), () => worker?.workspaceAccess)
 							: [];
 						const customTools = [tool, history.tool, memory.tool, ...goals.tools, ...workspace, ...search];
+						const resolved = this.#models?.resolveSelection(null, null);
 						return openPiSession(manager, {
 							agentDir,
-							modelSelection: process.env.ASSISTANT_MODEL,
+							modelRuntime: this.#models?.runtime,
+							model: resolved?.piModel,
+							thinkingLevel: resolved?.selection.effectiveThinkingLevel,
+							modelSelection: this.#models ? undefined : process.env.ASSISTANT_MODEL,
 							customTools,
 							tools: customTools.map(({ name }) => name),
 							extensions: [history.extension, memory.extension, goals.extension],

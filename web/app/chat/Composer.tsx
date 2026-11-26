@@ -3,11 +3,27 @@ import {
 	type FormEvent,
 	type KeyboardEvent,
 	type RefObject,
+	useEffect,
 	useLayoutEffect,
 	useRef,
+	useState,
 } from "react";
 import { formatFileSize, normalizeClipboardFile } from "./api.ts";
-import type { FileDraft, StagedFileItem } from "./types.ts";
+import type { FileDraft, PublicModelsState, StagedFileItem, ThinkingLevel, ThreadModelSelection } from "./types.ts";
+
+const thinkingLabels: Record<ThinkingLevel, string> = {
+	off: "关闭",
+	minimal: "极低",
+	low: "低",
+	medium: "中",
+	high: "高",
+	xhigh: "超高",
+	max: "最大",
+};
+
+export function thinkingLabel(level: ThinkingLevel): string {
+	return thinkingLabels[level];
+}
 
 type ComposerProps = {
 	archived: boolean;
@@ -25,6 +41,9 @@ type ComposerProps = {
 	hasPending: boolean;
 	notice: string;
 	announcement: string;
+	modelsState: PublicModelsState;
+	modelSelection: ThreadModelSelection | undefined;
+	modelBusy: boolean;
 	fileInputRef: RefObject<HTMLInputElement | null>;
 	onJumpLatest: () => void;
 	onRestoreThread: () => void;
@@ -35,6 +54,7 @@ type ComposerProps = {
 	onRemoveDraftItem: (item: StagedFileItem) => void;
 	onInsert: () => void;
 	onStop: () => void;
+	onSelectModel: (modelKey: string, thinkingLevel?: ThinkingLevel) => void;
 };
 
 export function Composer({
@@ -53,6 +73,9 @@ export function Composer({
 	hasPending,
 	notice,
 	announcement,
+	modelsState,
+	modelSelection,
+	modelBusy,
 	fileInputRef,
 	onJumpLatest,
 	onRestoreThread,
@@ -63,8 +86,50 @@ export function Composer({
 	onRemoveDraftItem,
 	onInsert,
 	onStop,
+	onSelectModel,
 }: ComposerProps) {
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	const modelControlRef = useRef<HTMLDivElement>(null);
+	const [modelMenuOpen, setModelMenuOpen] = useState(false);
+
+	const showModelControl = modelSelection !== undefined || modelsState.models.length > 0;
+	const currentModel =
+		modelsState.models.find((item) => item.modelKey === modelSelection?.effectiveModelKey) ??
+		modelsState.models.find((item) => item.isDefault) ??
+		modelsState.models[0];
+	const effectiveThinking = modelSelection?.effectiveThinkingLevel ?? currentModel?.defaultThinkingLevel ?? "off";
+	const canOpenModelMenu =
+		Boolean(currentModel) && (modelsState.models.length > 1 || Boolean(currentModel?.reasoning));
+	const modelSummary = !currentModel
+		? "暂无可用模型"
+		: currentModel.reasoning && effectiveThinking !== "off"
+			? `${currentModel.displayName} · ${thinkingLabel(effectiveThinking)}`
+			: currentModel.displayName;
+
+	useEffect(() => {
+		if (!modelMenuOpen) return;
+		const onPointerDown = (event: PointerEvent) => {
+			if (modelControlRef.current && !modelControlRef.current.contains(event.target as Node)) {
+				setModelMenuOpen(false);
+			}
+		};
+		const onKeyDown = (event: globalThis.KeyboardEvent) => {
+			if (event.key === "Escape") {
+				event.stopPropagation();
+				setModelMenuOpen(false);
+			}
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown, true);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown, true);
+		};
+	}, [modelMenuOpen]);
+
+	useEffect(() => {
+		if (!canOpenModelMenu || archived) setModelMenuOpen(false);
+	}, [canOpenModelMenu, archived]);
 
 	// Fallback auto-grow for browsers without CSS field-sizing: content.
 	useLayoutEffect(() => {
@@ -110,6 +175,7 @@ export function Composer({
 
 				<div id="archived-state" hidden={!archived}>
 					<span>已归档 · 仅查看</span>
+					{showModelControl && currentModel && <span className="model-badge">{modelSummary}</span>}
 					<button type="button" id="restore-thread" className="btn btn-subtle" onClick={onRestoreThread}>
 						恢复旁聊
 					</button>
@@ -118,7 +184,7 @@ export function Composer({
 				<form
 					id="composer"
 					hidden={archived}
-					data-stacked={insertionTarget !== null || Boolean(activeId) ? "true" : undefined}
+					data-stacked={showModelControl || insertionTarget !== null || Boolean(activeId) ? "true" : undefined}
 					onSubmit={onSubmit}
 				>
 					<label className="sr-only" htmlFor="message">
@@ -187,27 +253,122 @@ export function Composer({
 					</details>
 
 					<div className="actions">
-						<button
-							id="attachment-picker"
-							type="button"
-							className="attachment-picker"
-							aria-label="添加附件"
-							title="添加附件"
-							disabled={pickerDisabled}
-							onClick={() => fileInputRef.current?.click()}
-						>
-							<svg
-								aria-hidden="true"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								strokeWidth="1.75"
-								strokeLinecap="round"
-								strokeLinejoin="round"
+						<div className="actions-left">
+							<button
+								id="attachment-picker"
+								type="button"
+								className="attachment-picker"
+								aria-label="添加附件"
+								title="添加附件"
+								disabled={pickerDisabled}
+								onClick={() => fileInputRef.current?.click()}
 							>
-								<path d="m21.4 11.6-8.9 8.9a5.7 5.7 0 0 1-8-8l9.6-9.6a3.8 3.8 0 0 1 5.4 5.4L9.8 18a1.9 1.9 0 0 1-2.7-2.7l8.9-8.9" />
-							</svg>
-						</button>
+								<svg
+									aria-hidden="true"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="1.75"
+									strokeLinecap="round"
+									strokeLinejoin="round"
+								>
+									<path d="m21.4 11.6-8.9 8.9a5.7 5.7 0 0 1-8-8l9.6-9.6a3.8 3.8 0 0 1 5.4 5.4L9.8 18a1.9 1.9 0 0 1-2.7-2.7l8.9-8.9" />
+								</svg>
+							</button>
+
+							{showModelControl && (
+								<div ref={modelControlRef} className="model-control">
+									{canOpenModelMenu ? (
+										<button
+											id="model-selector-btn"
+											type="button"
+											className="model-trigger"
+											aria-haspopup="dialog"
+											aria-expanded={modelMenuOpen}
+											disabled={modelBusy}
+											onClick={() => setModelMenuOpen((prev) => !prev)}
+										>
+											<span className="model-trigger-label">{modelSummary}</span>
+											<svg
+												aria-hidden="true"
+												viewBox="0 0 24 24"
+												fill="none"
+												stroke="currentColor"
+												strokeWidth="1.8"
+												strokeLinecap="round"
+												strokeLinejoin="round"
+											>
+												<path d="m6 9 6 6 6-6" />
+											</svg>
+										</button>
+									) : (
+										<span
+											id="model-selector-badge"
+											className={currentModel ? "model-badge" : "model-badge model-badge-empty"}
+										>
+											{modelSummary}
+										</span>
+									)}
+
+									{modelMenuOpen && currentModel && (
+										<div
+											id="model-popover"
+											className="model-popover"
+											role="dialog"
+											aria-label="模型与思考强度"
+										>
+											<div className="model-popover-section">
+												<div className="model-popover-heading">模型</div>
+												<ul className="model-option-list">
+													{modelsState.models.map((item) => {
+														const selected = item.modelKey === currentModel.modelKey;
+														return (
+															<li key={item.modelKey}>
+																<button
+																	type="button"
+																	className="model-option-btn"
+																	aria-pressed={selected}
+																	disabled={modelBusy || modelsState.models.length === 1}
+																	onClick={() => {
+																		if (!selected) onSelectModel(item.modelKey);
+																	}}
+																>
+																	<span className="model-option-name">{item.displayName}</span>
+																	<span className="model-option-meta">
+																		{item.supportsImages ? "支持图片" : "仅文本"}
+																	</span>
+																</button>
+															</li>
+														);
+													})}
+												</ul>
+											</div>
+
+											{currentModel.reasoning && (
+												<div className="model-popover-section">
+													<div className="model-popover-heading">思考强度</div>
+													<div className="thinking-pill-grid">
+														{currentModel.supportedThinkingLevels.map((level) => (
+															<button
+																key={level}
+																type="button"
+																className="thinking-pill"
+																data-thinking-level={level}
+																aria-pressed={level === effectiveThinking}
+																disabled={modelBusy}
+																onClick={() => onSelectModel(currentModel.modelKey, level)}
+															>
+																{thinkingLabel(level)}
+															</button>
+														))}
+													</div>
+												</div>
+											)}
+										</div>
+									)}
+								</div>
+							)}
+						</div>
 
 						<button
 							type="button"

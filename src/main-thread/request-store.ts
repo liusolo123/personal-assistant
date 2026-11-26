@@ -82,6 +82,19 @@ export class RequestStore {
 		this.#db.prepare("UPDATE main_thread SET session_id = ? WHERE singleton = 1").run(id);
 	}
 
+	getModelSelection(): { modelKey: string | null; thinkingLevel: string | null } {
+		const row = this.#db
+			.prepare("SELECT model_key AS modelKey, thinking_level AS thinkingLevel FROM main_thread WHERE singleton = 1")
+			.get() as { modelKey: string | null; thinkingLevel: string | null };
+		return row;
+	}
+
+	setModelSelection(modelKey: string | null, thinkingLevel: string | null): void {
+		this.#db
+			.prepare("UPDATE main_thread SET model_key = ?, thinking_level = ? WHERE singleton = 1")
+			.run(modelKey, thinkingLevel);
+	}
+
 	accept(
 		requestId: string,
 		text: string,
@@ -304,6 +317,12 @@ function openQueue(path: string): DatabaseSync {
 		}
 		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'error_summary'").get()) {
 			db.exec("ALTER TABLE requests ADD COLUMN error_summary TEXT");
+		}
+		if (!db.prepare("SELECT 1 FROM pragma_table_info('main_thread') WHERE name = 'model_key'").get()) {
+			db.exec("ALTER TABLE main_thread ADD COLUMN model_key TEXT");
+		}
+		if (!db.prepare("SELECT 1 FROM pragma_table_info('main_thread') WHERE name = 'thinking_level'").get()) {
+			db.exec("ALTER TABLE main_thread ADD COLUMN thinking_level TEXT");
 		}
 		return db;
 	} catch (error) {

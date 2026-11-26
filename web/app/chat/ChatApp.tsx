@@ -19,8 +19,11 @@ import type {
 	FileDraft,
 	HistoryAttachment,
 	PendingSubmission,
+	PublicModelsState,
 	RequestStatus,
 	StagedFileItem,
+	ThinkingLevel,
+	ThreadModelSelection,
 	ThreadRow,
 	ThreadSnapshot,
 	TrackerProposal,
@@ -80,6 +83,9 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 	const [announcement, setAnnouncement] = useState("");
 	const [showLatest, setShowLatest] = useState(false);
 	const [copiedId, setCopiedId] = useState<string | null>(null);
+	const [modelsState, setModelsState] = useState<PublicModelsState>({ defaultModelKey: null, models: [] });
+	const [modelSelection, setModelSelection] = useState<ThreadModelSelection | undefined>(undefined);
+	const [modelBusy, setModelBusy] = useState(false);
 
 	// Dialog states
 	const [threadDialog, setThreadDialog] = useState<ThreadDialogState>(null);
@@ -226,12 +232,20 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			setResendTarget(null);
 			setResendError("");
 			setResendingId(null);
+			setModelSelection(undefined);
 		},
 		[onNavigateChat, inputText],
 	);
 
-	// Directory EventSource
+	// Load initial user model catalog and subscribe to directory + models events
 	useEffect(() => {
+		let cancelled = false;
+		void fetch(sessionPath("/api/models"), { cache: "no-store" })
+			.then((res) => (res.ok ? (res.json() as Promise<PublicModelsState>) : undefined))
+			.then((data) => {
+				if (!cancelled && data) setModelsState(data);
+			})
+			.catch(() => {});
 		const directory = new EventSource(sessionPath("/api/threads/events"));
 		const onDirectory = (event: MessageEvent<string>) => {
 			const rows = JSON.parse(event.data) as ThreadRow[];
@@ -247,11 +261,17 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			void loadTrackerProposals(active);
 		};
 		const onProposals = () => void loadTrackerProposals(currentIdRef.current);
+		const onModels = (event: MessageEvent<string>) => {
+			setModelsState(JSON.parse(event.data) as PublicModelsState);
+		};
 		directory.addEventListener("directory", onDirectory);
 		directory.addEventListener("goal-proposals", onProposals);
+		directory.addEventListener("models", onModels);
 		return () => {
+			cancelled = true;
 			directory.removeEventListener("directory", onDirectory);
 			directory.removeEventListener("goal-proposals", onProposals);
+			directory.removeEventListener("models", onModels);
 			directory.close();
 		};
 	}, [loadTrackerProposals]);
@@ -283,6 +303,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 				setConnectionState("online");
 				setStoppingId(snapshot.stopping ?? null);
 				setInsertionTarget(snapshot.insertionTarget ?? null);
+				setModelSelection(snapshot.modelSelection);
 				setRequests((prev) => {
 					const windowOldest = snapshot.oldestSeq ?? null;
 					if (!loadedOlderRef.current || prev.length === 0 || windowOldest === null) {
@@ -444,6 +465,11 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 				setInsertionTarget(requestId);
 			};
 
+			const onModel = (event: MessageEvent<string>) => {
+				if (stream !== nextStream) return;
+				setModelSelection(JSON.parse(event.data) as ThreadModelSelection);
+			};
+
 			const onError = () => {
 				if (stream !== nextStream) return;
 				triggerSessionCheck();
@@ -462,6 +488,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			nextStream.addEventListener("attachment-deleted", onAttachmentDeleted);
 			nextStream.addEventListener("stopping", onStopping);
 			nextStream.addEventListener("steering", onSteering);
+			nextStream.addEventListener("model", onModel);
 			nextStream.addEventListener("error", onError);
 		};
 
@@ -783,6 +810,23 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 	function handleComposerSubmit(event?: FormEvent) {
 		event?.preventDefault();
 		if (sendDisabled) return;
+		if (modelSelection !== undefined) {
+			const effectiveModel =
+				modelsState.models.find((item) => item.modelKey === modelSelection.effectiveModelKey) ??
+				modelsState.models.find((item) => item.isDefault) ??
+				modelsState.models[0];
+			if (!effectiveModel) {
+				setNotice("当前暂无可用模型，请联系管理员配置后再试。");
+				return;
+			}
+			if (
+				fileDraft?.items.some(({ file }) => /\.(png|jpe?g|webp)$/i.test(file.name)) &&
+				!effectiveModel.supportsImages
+			) {
+				setNotice("当前模型不支持图片输入，请切换支持图片的模型或移除图片。");
+				return;
+			}
+		}
 		if (fileDraft && fileDraft.items.length > 0) {
 			void uploadDraftAndSend(fileDraft, inputText);
 			return;
@@ -790,6 +834,32 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 		const text = inputText;
 		setInputText("");
 		startSubmission(text);
+	}
+
+	async function handleSelectModel(modelKey: string, thinkingLevel?: ThinkingLevel) {
+		if (archived || modelBusy) return;
+		const threadId = currentIdRef.current;
+		const selected = selectionRef.current;
+		setModelBusy(true);
+		setNotice("");
+		try {
+			const response = await postJson(`${threadApiPath(threadId)}/model`, {
+				modelKey,
+				...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+			});
+			if (selected !== selectionRef.current) return;
+			if (!response.ok) {
+				const data = (await response.json().catch(() => ({}))) as { error?: string };
+				setNotice(data.error ?? "切换模型失败，请重试。");
+				return;
+			}
+			const nextSelection = (await response.json()) as ThreadModelSelection;
+			if (selected === selectionRef.current) setModelSelection(nextSelection);
+		} catch {
+			if (selected === selectionRef.current) setNotice("未收到切换回执，请检查连接后重试。");
+		} finally {
+			if (selected === selectionRef.current) setModelBusy(false);
+		}
 	}
 
 	async function handleInsert() {
@@ -1148,6 +1218,9 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					hasPending={Boolean(pending)}
 					notice={notice}
 					announcement={announcement}
+					modelsState={modelsState}
+					modelSelection={modelSelection}
+					modelBusy={modelBusy}
 					fileInputRef={fileInputRef}
 					onJumpLatest={() => {
 						conversationRef.current?.focus({ preventScroll: true });
@@ -1161,6 +1234,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					onRemoveDraftItem={handleRemoveDraftItem}
 					onInsert={() => void handleInsert()}
 					onStop={() => void handleStop()}
+					onSelectModel={(modelKey, thinkingLevel) => void handleSelectModel(modelKey, thinkingLevel)}
 				/>
 
 				{draggingFiles && (

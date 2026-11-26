@@ -20,7 +20,7 @@ export async function openPiSession(
 		extensions = [],
 		instructions,
 		...options
-	}: Pick<CreateAgentSessionOptions, "modelRuntime" | "model" | "customTools" | "tools"> & {
+	}: Pick<CreateAgentSessionOptions, "modelRuntime" | "model" | "thinkingLevel" | "customTools" | "tools"> & {
 		modelSelection?: string;
 		agentDir?: string;
 		extensions?: ExtensionFactory[];

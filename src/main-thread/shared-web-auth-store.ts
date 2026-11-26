@@ -119,4 +119,21 @@ export class SharedWebAuthStore {
 	prune(now: number): void {
 		this.#db.prepare("DELETE FROM login WHERE expires_at <= ?").run(now);
 	}
+
+	listAccounts(): { username: string; enabled: boolean }[] {
+		return (
+			this.#db.prepare("SELECT username, enabled FROM account ORDER BY username ASC").all() as {
+				username: string;
+				enabled: 0 | 1;
+			}[]
+		).map((row) => ({ username: row.username, enabled: row.enabled === 1 }));
+	}
+
+	async verifyPassword(username: string, password: string): Promise<boolean> {
+		const account = this.#db
+			.prepare("SELECT salt, verifier FROM account WHERE username = ? AND enabled = 1")
+			.get(username) as Verifier | undefined;
+		const key = await derive(password, account?.salt ?? dummySalt);
+		return Boolean(account && timingSafeEqual(key, account.verifier));
+	}
 }

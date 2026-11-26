@@ -53,6 +53,31 @@ export type ChatRequest = {
 	attachments?: HistoryAttachment[];
 };
 
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export type PublicModelOption = {
+	modelKey: string;
+	displayName: string;
+	supportsImages: boolean;
+	reasoning: boolean;
+	supportedThinkingLevels: ThinkingLevel[];
+	defaultThinkingLevel: ThinkingLevel;
+	isDefault: boolean;
+};
+
+export type PublicModelsState = {
+	defaultModelKey: string | null;
+	models: PublicModelOption[];
+};
+
+export type ThreadModelSelection = {
+	selectedModelKey: string | null;
+	selectedThinkingLevel: ThinkingLevel | null;
+	effectiveModelKey: string | null;
+	effectiveThinkingLevel: ThinkingLevel;
+	fallbackApplied: boolean;
+};
+
 export type ThreadSnapshot = {
 	requests: ChatRequest[];
 	hasMore?: boolean;
@@ -61,6 +86,7 @@ export type ThreadSnapshot = {
 	activity?: { requestId: string; label: string } | null;
 	stopping?: string | null;
 	insertionTarget?: string | null;
+	modelSelection?: ThreadModelSelection;
 };
 
 export type TrackerProposal = {

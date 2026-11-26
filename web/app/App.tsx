@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AdminApp } from "./admin/AdminApp.tsx";
 import { ChatApp, type ChatCommands, type ChatSidebarState } from "./chat/ChatApp.tsx";
 import { type AppView, Sidebar } from "./chat/Sidebar.tsx";
 import { GoalsApp } from "./goals/GoalsApp.tsx";
@@ -8,12 +9,14 @@ import { sessionPath } from "./shared/session.ts";
 function readView(pathname: string): AppView {
 	if (pathname === "/goals") return "goals";
 	if (pathname === "/memory") return "memory";
+	if (pathname === "/admin") return "admin";
 	return "chat";
 }
 
 function viewPath(view: AppView): string {
 	if (view === "goals") return "/goals";
 	if (view === "memory") return "/memory";
+	if (view === "admin") return "/admin";
 	return "/";
 }
 
@@ -22,6 +25,7 @@ export function App() {
 	const [docked, setDocked] = useState(() => matchMedia("(min-width: 760px)").matches);
 	const [panelOpen, setPanelOpen] = useState(false);
 	const [logoutVisible, setLogoutVisible] = useState(false);
+	const [isAdmin, setIsAdmin] = useState(false);
 	const [chatState, setChatState] = useState<ChatSidebarState>({
 		threads: [{ id: "main", title: "主会话", state: "active" }],
 		currentId: "main",
@@ -92,15 +96,22 @@ export function App() {
 	useEffect(() => {
 		if (view === "goals") document.title = "目标与追踪 | 个人助理";
 		else if (view === "memory") document.title = "长期记忆 | 个人助理";
+		else if (view === "admin") document.title = "管理后台 | 个人助理";
 		else document.title = `${chatState.currentTitle} | 个人助理`;
 	}, [view, chatState.currentTitle]);
 
-	// Check whether form-auth logout button should be visible
+	// Check whether form-auth logout button and admin nav should be visible
 	useEffect(() => {
 		let cancelled = false;
 		void fetch(sessionPath("/auth/session"), { cache: "no-store" })
 			.then((res) => {
 				if (!cancelled && res.status === 204) setLogoutVisible(true);
+			})
+			.catch(() => {});
+		void fetch(sessionPath("/api/session"), { cache: "no-store" })
+			.then((res) => (res.ok ? (res.json() as Promise<{ isAdmin?: boolean }>) : undefined))
+			.then((data) => {
+				if (!cancelled && data) setIsAdmin(Boolean(data.isAdmin));
 			})
 			.catch(() => {});
 		return () => {
@@ -176,7 +187,7 @@ export function App() {
 		return () => window.removeEventListener("popstate", onPopState);
 	}, []);
 
-	function handleSidebarNavigate(target: "goals" | "memory") {
+	function handleSidebarNavigate(target: "goals" | "memory" | "admin") {
 		if (target === view) {
 			setPanelOpen(false);
 			if (target === "goals" && window.location.hash && window.location.hash !== "#/") {
@@ -228,6 +239,7 @@ export function App() {
 				continueDisabled={chatState.continueDisabled}
 				panelNotice={chatState.panelNotice}
 				logoutVisible={logoutVisible}
+				isAdmin={isAdmin}
 				onClose={() => {
 					setPanelOpen(false);
 					threadMenuRef.current?.focus({ preventScroll: true });
@@ -270,6 +282,7 @@ export function App() {
 					)}
 					{view === "goals" && <h1 id="page-title">目标与追踪</h1>}
 					{view === "memory" && <h1 id="memory-title">长期记忆</h1>}
+					{view === "admin" && <h1 id="admin-title">管理后台</h1>}
 					{view === "chat" && (
 						<output id="connection" className="connection" data-state={chatState.connectionState}>
 							{chatState.connectionState === "online"
@@ -293,6 +306,7 @@ export function App() {
 					<div ref={pageScrollRef} className="page-scroll" data-view={view}>
 						{view === "goals" && <GoalsApp />}
 						{view === "memory" && <MemoryApp registerLeaveGuard={registerLeaveGuard} />}
+						{view === "admin" && <AdminApp isAdmin={isAdmin} />}
 					</div>
 				)}
 			</div>
