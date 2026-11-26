@@ -676,10 +676,6 @@ export class MainThread {
 		const prior = this.#store.priorRequest(row.requestId);
 		const previous = prior?.status === "completed" ? prior : undefined;
 		if (files.length) {
-			const selected = selectAttachments(row.text, files, "current");
-			if (selected.kind === "clarify") return this.#replyLocally(running, selected.message);
-			if (selected.kind === "read")
-				return this.#promptWithAttachments(active, running, startId, selected.files, this);
 			if (
 				previous &&
 				isAttachmentSupplement(row.text) &&
@@ -696,7 +692,7 @@ export class MainThread {
 					});
 				}
 			}
-			return this.#replyLocally(running, "附件已保存，未读取。你想让我怎么处理这些文件？");
+			return this.#promptWithAttachments(active, running, startId, files, this);
 		}
 		const selected = selectAttachments(row.text, this.attachments.inHistory());
 		const resolved =

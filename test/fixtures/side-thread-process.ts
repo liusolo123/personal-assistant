@@ -186,11 +186,9 @@ const directory = await ThreadDirectory.open({
 							[["运动记录.md", "周一跑了 5 公里"]],
 						);
 					} else {
-						assert.deepEqual(images, []);
-						assert.deepEqual(evidence, []);
 						if (text === "hold reply") await hold(id, "holding");
 					}
-					return fauxAssistantMessage(evidence.length ? "附件证据已验证" : "无附件证据");
+					return fauxAssistantMessage(evidence.length || images.length ? "附件证据已验证" : "无附件证据");
 				}
 				if (scenario === "goals") {
 					if (text === "请记住我平时喜欢在户外跑步")

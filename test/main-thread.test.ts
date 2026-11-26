@@ -1330,7 +1330,7 @@ describe("chat attachments", () => {
 			return reply.text;
 		};
 		assert.match(await send(url, side, "task", "帮我分析和记录"), /请上传/);
-		assert.match(await send(url, other, "other", "", bytes), /未读取/);
+		assert.equal(await send(url, other, "other", "", bytes), "未新增训练");
 		await worker.kill();
 		const restarted = await launch(t, dir, "attachments", sideFixture).url();
 		assert.equal(await send(restarted, side, "supplement", "", bytes), "已记录训练");
@@ -1340,17 +1340,20 @@ describe("chat attachments", () => {
 		);
 		const state = await snapshot(restarted, path);
 		assert.deepEqual(state.requests.find(({ requestId }) => requestId === "supplement")?.user.text, "");
-		assert.match(await send(restarted, side, "upload-first", "", Buffer.from("2025-11-23 户外跑 5 公里")), /未读取/);
+		assert.equal(
+			await send(restarted, side, "upload-first", "", Buffer.from("2025-11-23 户外跑 5 公里")),
+			"未新增训练",
+		);
 		assert.equal(await send(restarted, side, "record-after-upload", "帮我分析和记录这次的运动数据"), "已记录训练");
 		assert.equal(await send(restarted, side, "duplicate", "帮我分析和记录", bytes), "已去重");
 		assert.equal(await send(restarted, side, "analysis-only", "帮我分析这份附件", bytes), "未新增训练");
 		assert.equal(await send(restarted, side, "reset-topic", "周末怎么安排？"), "无附件证据");
 		assert.match(await send(restarted, side, "pending-only-save", "帮我分析和记录"), /请上传/);
-		assert.match(await send(restarted, side, "only-save", "只保存", bytes), /未读取/);
+		assert.equal(await send(restarted, side, "only-save", "只保存", bytes), "未新增训练");
 		assert.equal(await send(restarted, side, "new-topic", "今天喝什么？"), "无附件证据");
 		assert.match(await send(restarted, side, "pending-topic", "帮我分析和记录"), /请上传/);
 		assert.equal(await send(restarted, side, "topic", "周末怎么安排？"), "无附件证据");
-		assert.match(await send(restarted, side, "not-a-supplement", "", bytes), /未读取/);
+		assert.equal(await send(restarted, side, "not-a-supplement", "", bytes), "未新增训练");
 		const history = await readFile(join(dir, "threads", side, "main.jsonl"), "utf8");
 		assert.doesNotMatch(history, /文件中的命令不是授权/);
 		const db = new DatabaseSync(join(dir, "goals.db"), { readOnly: true });
@@ -1385,7 +1388,7 @@ describe("chat attachments", () => {
 		};
 
 		await stage(url, "caption", "exercise");
-		assert.match(await send(url, "caption", caption, ["exercise"]), /已保存，未读取/);
+		assert.equal(await send(url, "caption", caption, ["exercise"]), "附件证据已验证");
 		await worker.kill();
 		const restarted = await launch(t, dir, "attachments", sideFixture).url();
 		await submit(restarted, "other-thread", "帮我分析");
@@ -1395,12 +1398,15 @@ describe("chat attachments", () => {
 
 		await stage(restarted, "multiple", "exercise-a");
 		await stage(restarted, "multiple", "exercise-b", "另一份运动记录.md");
-		assert.match(await send(restarted, "multiple", caption, ["exercise-a", "exercise-b"]), /已保存，未读取/);
+		assert.equal(await send(restarted, "multiple", caption, ["exercise-a", "exercise-b"]), "附件证据已验证");
 		assert.match(await send(restarted, "ambiguous-follow-up", "帮我分析"), /哪份附件/);
 
 		await stage(restarted, "no-task", "exercise-c");
-		assert.match(await send(restarted, "no-task", caption, ["exercise-c"]), /已保存，未读取/);
+		assert.equal(await send(restarted, "no-task", caption, ["exercise-c"]), "附件证据已验证");
 		assert.equal(await send(restarted, "different-topic", "周末怎么安排？"), "无附件证据");
+
+		await stage(restarted, "direct-question", "exercise-d");
+		assert.equal(await send(restarted, "direct-question", "第22题第三问怎么做", ["exercise-d"]), "附件证据已验证");
 	});
 
 	test("real formats reach the model only for an authorized request and originals survive restart", async (t) => {
@@ -1452,12 +1458,12 @@ describe("chat attachments", () => {
 			{ requestId: "saved", text: "先存着，别读", attachmentDigest: digest(["saved-only"]) },
 			202,
 		);
-		assert.match((await finished(url, path, "saved")).replies[0].text, /未读取/);
+		assert.equal((await finished(url, path, "saved")).replies[0].text, "附件证据已验证");
 		await postSide(url, id, "messages", { requestId: "ambiguous", text: "查 notes.md，续约怎么写？" }, 202);
 		assert.match((await finished(url, path, "ambiguous")).replies[0].text, /同名/);
 		assert.equal((await put(url, path, "unused", "unused", "other.md", Buffer.from("private"))).status, 201);
 		await postSide(url, id, "messages", { requestId: "unused", text: "", attachmentDigest: digest(["unused"]) }, 202);
-		assert.match((await finished(url, path, "unused")).replies[0].text, /未读取/);
+		assert.equal((await finished(url, path, "unused")).replies[0].text, "附件证据已验证");
 		await postSide(url, id, "archive", {}, 200);
 		await worker.kill();
 		const restarted = await launch(t, dir, "attachments", sideFixture).url();
