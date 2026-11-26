@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, type RefObject, useState } from "react";
 import { attachmentUrl, formatFileSize, ruleLabels, statusLabels, timeFormat } from "./api.ts";
 import { MarkdownBlock } from "./MarkdownBlock.tsx";
 import type {
@@ -11,6 +11,7 @@ import type {
 } from "./types.ts";
 
 type MessageListProps = {
+	historyRef?: RefObject<HTMLDivElement | null>;
 	currentId: string;
 	ready: boolean;
 	archived: boolean;
@@ -38,6 +39,7 @@ type MessageListProps = {
 };
 
 export function MessageList({
+	historyRef,
 	currentId,
 	ready,
 	archived,
@@ -65,7 +67,7 @@ export function MessageList({
 }: MessageListProps) {
 	const isEmpty = ready && requests.length === 0 && !pending;
 	return (
-		<div className="history" data-empty={isEmpty ? "true" : undefined}>
+		<div ref={historyRef} className="history" data-empty={isEmpty ? "true" : undefined}>
 			{hasMore && (
 				<div className="history-more">
 					<button

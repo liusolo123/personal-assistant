@@ -1,4 +1,13 @@
-import { type FormEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type FormEvent,
+	type RefObject,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { sessionPath, triggerSessionCheck } from "../shared/session.ts";
 import {
 	attachmentUrl,
@@ -107,12 +116,17 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 	const dragDepthRef = useRef(0);
 
 	const conversationRef = useRef<HTMLElement>(null);
+	const historyRef = useRef<HTMLDivElement>(null);
 	const stageRef = useRef<HTMLDivElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 
 	const selectionRef = useRef(0);
 	const currentIdRef = useRef(currentId);
+	const activeRef = useRef(active);
 	const readyRef = useRef(false);
+	const stickToBottomRef = useRef(true);
+	const savedScrollTopRef = useRef(0);
+	const preserveScrollRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
 	const draftsMapRef = useRef(new Map<string, string>());
 	const fileDraftsMapRef = useRef(new Map<string, FileDraft>());
 	const pendingMapRef = useRef(new Map<string, PendingSubmission | null>());
@@ -124,6 +138,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 	const loadedOlderRef = useRef(false);
 
 	currentIdRef.current = currentId;
+	activeRef.current = active;
 	readyRef.current = ready;
 
 	const currentThread = useMemo(() => threads.find(({ id }) => id === currentId), [threads, currentId]);
@@ -149,15 +164,59 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 		return el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
 	}, []);
 
-	const updateScroll = useCallback(
-		(follow: boolean) => {
-			const el = conversationRef.current;
-			if (!el) return;
-			if (follow) el.scrollTop = el.scrollHeight;
+	const handleConversationScroll = useCallback(() => {
+		const el = conversationRef.current;
+		if (!el || !activeRef.current || el.clientHeight === 0) return;
+		savedScrollTopRef.current = el.scrollTop;
+		const atBottom = nearBottom();
+		stickToBottomRef.current = atBottom;
+		setShowLatest(!atBottom);
+	}, [nearBottom]);
+
+	useLayoutEffect(() => {
+		// Re-sync scroll position after layout commits on message, draft, activity, thread, or view changes.
+		void currentId;
+		void requests;
+		void liveDraft;
+		void liveActivity;
+		void pending;
+		const el = conversationRef.current;
+		if (!el || !active || el.clientHeight === 0) return;
+		if (preserveScrollRef.current) {
+			const { prevHeight, prevTop } = preserveScrollRef.current;
+			preserveScrollRef.current = null;
+			const nextTop = prevTop + (el.scrollHeight - prevHeight);
+			el.scrollTop = nextTop;
+			savedScrollTopRef.current = nextTop;
 			setShowLatest(!nearBottom());
-		},
-		[nearBottom],
-	);
+			return;
+		}
+		if (stickToBottomRef.current) {
+			el.scrollTop = el.scrollHeight;
+			savedScrollTopRef.current = el.scrollTop;
+			setShowLatest(false);
+			return;
+		}
+		if (el.scrollTop !== savedScrollTopRef.current && savedScrollTopRef.current > 0) {
+			el.scrollTop = savedScrollTopRef.current;
+		}
+		setShowLatest(!nearBottom());
+	}, [active, currentId, requests, liveDraft, liveActivity, pending, nearBottom]);
+
+	useEffect(() => {
+		const historyEl = historyRef.current;
+		const convEl = conversationRef.current;
+		if (!historyEl || !convEl || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(() => {
+			if (!activeRef.current || !stickToBottomRef.current || preserveScrollRef.current) return;
+			if (convEl.clientHeight === 0) return;
+			convEl.scrollTop = convEl.scrollHeight;
+			savedScrollTopRef.current = convEl.scrollTop;
+			setShowLatest(false);
+		});
+		observer.observe(historyEl);
+		return () => observer.disconnect();
+	}, []);
 
 	useEffect(() => {
 		if (!threadDialog) return;
@@ -203,6 +262,9 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 
 			selectionRef.current++;
 			loadedOlderRef.current = false;
+			stickToBottomRef.current = true;
+			savedScrollTopRef.current = 0;
+			preserveScrollRef.current = null;
 			writeStoredThreadId(id);
 			setCurrentId(id);
 			if (title) setFallbackTitle(title);
@@ -295,8 +357,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			const onSnapshot = (event: MessageEvent<string>) => {
 				if (stream !== nextStream) return;
 				const snapshot = JSON.parse(event.data) as ThreadSnapshot;
-				const follow = !readyRef.current || nearBottom();
-				const prevScroll = conversationRef.current?.scrollTop ?? 0;
+				if (!readyRef.current) stickToBottomRef.current = true;
 
 				clearDeltaBuffer();
 				setReady(true);
@@ -359,16 +420,10 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					setPending(null);
 					setNotice("");
 				}
-
-				requestAnimationFrame(() => {
-					if (!follow && conversationRef.current) conversationRef.current.scrollTop = prevScroll;
-					updateScroll(follow);
-				});
 			};
 
 			const onRequest = (event: MessageEvent<string>) => {
 				if (stream !== nextStream) return;
-				const follow = nearBottom();
 				const req = JSON.parse(event.data) as ChatRequest;
 				setRequests((prev) => {
 					const idx = prev.findIndex((item) => item.requestId === req.requestId);
@@ -402,8 +457,6 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					setPending(null);
 					setNotice("");
 				}
-
-				requestAnimationFrame(() => updateScroll(follow));
 			};
 
 			const onDelta = (event: MessageEvent<string>) => {
@@ -422,18 +475,14 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 				buf.timer = window.setTimeout(() => {
 					buf.timer = undefined;
 					if (deltaBufferRef.current !== buf) return;
-					const follow = nearBottom();
 					setLiveDraft({ requestId: buf.requestId, text: buf.text });
-					requestAnimationFrame(() => updateScroll(follow));
 				}, 80);
 			};
 
 			const onActivity = (event: MessageEvent<string>) => {
 				if (stream !== nextStream) return;
 				const { requestId, label } = JSON.parse(event.data) as { requestId: string; label: string | null };
-				const follow = nearBottom();
 				setLiveActivity(label ? { requestId, label } : null);
-				requestAnimationFrame(() => updateScroll(follow));
 			};
 
 			const onAttachmentDeleted = (event: MessageEvent<string>) => {
@@ -501,7 +550,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
 			stream?.close();
 		};
-	}, [currentId, loadTrackerProposals, nearBottom, updateScroll]);
+	}, [currentId, loadTrackerProposals]);
 
 	const submitPending = useCallback(
 		async (attempt: PendingSubmission) => {
@@ -592,11 +641,11 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			};
 			pendingMapRef.current.set(threadId, next);
 			writeStoredPending(threadId, next);
+			stickToBottomRef.current = true;
 			setPending(next);
 			void submitPending(next);
-			requestAnimationFrame(() => updateScroll(true));
 		},
-		[submitPending, updateScroll],
+		[submitPending],
 	);
 
 	const uploadDraftAndSend = useCallback(
@@ -1033,17 +1082,14 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			const page = (await response.json()) as ThreadSnapshot;
 			if (selected !== selectionRef.current) return;
 			loadedOlderRef.current = true;
+			stickToBottomRef.current = false;
+			preserveScrollRef.current = el ? { prevHeight, prevTop } : null;
 			setHasMore(Boolean(page.hasMore));
 			if (page.oldestSeq !== undefined && page.oldestSeq !== null) setOldestSeq(page.oldestSeq);
 			setRequests((prev) => {
 				const existing = new Set(prev.map((r) => r.requestId));
 				const added = page.requests.filter((r) => !existing.has(r.requestId));
 				return added.length ? [...added, ...prev] : prev;
-			});
-			requestAnimationFrame(() => {
-				if (selected !== selectionRef.current || !el) return;
-				el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
-				updateScroll(false);
 			});
 		} catch (error) {
 			if (selected === selectionRef.current) {
@@ -1076,9 +1122,9 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					else setNotice(message);
 					return;
 				}
+				stickToBottomRef.current = true;
 				setResendTarget(null);
 				setAnnouncement(statusLabels.received);
-				requestAnimationFrame(() => updateScroll(true));
 			} catch {
 				if (selected === selectionRef.current) {
 					const message = "未收到重发回执，请检查连接后重试。";
@@ -1089,7 +1135,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 				if (selected === selectionRef.current) setResendingId(null);
 			}
 		},
-		[archived, resendingId, resendTarget, updateScroll],
+		[archived, resendingId, resendTarget],
 	);
 
 	const handleResendClick = useCallback(
@@ -1172,9 +1218,10 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					id="conversation"
 					aria-labelledby="thread-title"
 					tabIndex={-1}
-					onScroll={() => updateScroll(false)}
+					onScroll={handleConversationScroll}
 				>
 					<MessageList
+						historyRef={historyRef}
 						currentId={currentId}
 						ready={ready}
 						archived={archived}
@@ -1223,8 +1270,14 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					modelBusy={modelBusy}
 					fileInputRef={fileInputRef}
 					onJumpLatest={() => {
-						conversationRef.current?.focus({ preventScroll: true });
-						updateScroll(true);
+						const el = conversationRef.current;
+						stickToBottomRef.current = true;
+						el?.focus({ preventScroll: true });
+						if (el) {
+							el.scrollTop = el.scrollHeight;
+							savedScrollTopRef.current = el.scrollTop;
+						}
+						setShowLatest(false);
 					}}
 					onRestoreThread={() => void handleManageThread("restore")}
 					onInputChange={setInputText}

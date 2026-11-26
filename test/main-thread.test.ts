@@ -1756,6 +1756,56 @@ describe("chat attachments", () => {
 	);
 
 	test(
+		"entering chat from root or switching back from goals lands at the latest assistant reply",
+		{ skip: !CHROMIUM, timeout: 30_000 },
+		async (t) => {
+			const dir = await dataDir(t);
+			const worker = launch(t, dir);
+			const url = await worker.url();
+			const longBody = Array.from(
+				{ length: 12 },
+				(_, i) => `段落 ${i + 1}：用于验证进入聊天页时自动定位到最新助理回复。`,
+			).join("\n\n");
+			for (let i = 0; i < 6; i++) {
+				await submit(url, `scroll-turn-${i}`, `第 ${i + 1} 轮\n\n${longBody}`);
+			}
+			await waitFor(
+				() => snapshot(url),
+				(snap) => snap.requests.length === 6 && snap.requests.every((req) => req.status === "completed"),
+			);
+
+			const browser = await Browser.start();
+			t.after(() => browser.close());
+			await browser.setViewport(1280, 720);
+			await browser.open(url);
+			await browser.waitFor(
+				`document.querySelectorAll(".turn .reply-markdown").length >= 6 && document.querySelector("#conversation").scrollHeight > document.querySelector("#conversation").clientHeight`,
+				5000,
+				"rendered long markdown conversation",
+			);
+			await browser.waitFor(
+				`(() => { const c = document.querySelector("#conversation"); return c.scrollHeight - c.scrollTop - c.clientHeight <= 48 && document.querySelector("#latest").hidden; })()`,
+				5000,
+				"initial entry scrolled to bottom",
+			);
+
+			await browser.open(`${url}/goals`);
+			await browser.waitFor(`Boolean(document.querySelector("#page-title"))`, 5000, "goals view loaded");
+			await browser.evaluate(`document.querySelector("#thread-menu").click()`);
+			await browser.waitFor(`!document.querySelector("#thread-panel").hidden`, 5000, "sidebar opened");
+			await browser.evaluate(
+				`Array.from(document.querySelectorAll(".thread-row")).find((el) => el.textContent?.includes("主会话")).click()`,
+			);
+			await browser.waitFor(
+				`Boolean(document.querySelector("#thread-title")) && (() => { const c = document.querySelector("#conversation"); return c.scrollHeight > c.clientHeight && c.scrollHeight - c.scrollTop - c.clientHeight <= 48 && document.querySelector("#latest").hidden; })()`,
+				5000,
+				"returning from goals scrolled to bottom",
+			);
+			assert.deepEqual(browser.consoleErrors(), []);
+		},
+	);
+
+	test(
 		"unified SPA shell keeps sidebar collapsed by default, switches views cleanly, guards dirty memory, and keeps chat alive",
 		{ skip: !CHROMIUM, timeout: 30_000 },
 		async (t) => {

@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { renderReplyMarkdown } from "./markdown.ts";
 
 type MarkdownBlockProps = {
@@ -8,7 +8,7 @@ type MarkdownBlockProps = {
 export const MarkdownBlock = memo(function MarkdownBlock({ text }: MarkdownBlockProps) {
 	const ref = useRef<HTMLDivElement>(null);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const el = ref.current;
 		if (!el) return;
 		renderReplyMarkdown(el, text);
