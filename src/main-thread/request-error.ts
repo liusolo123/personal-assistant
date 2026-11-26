@@ -4,6 +4,7 @@ export type RequestErrorCode =
 	| "rate_limit"
 	| "timeout"
 	| "context_limit"
+	| "invalid_image"
 	| "service"
 	| "stopped"
 	| "restarted";
@@ -13,6 +14,7 @@ const summaries: Record<RequestErrorCode, string> = {
 	rate_limit: "模型服务当前限流，请稍后重试。",
 	timeout: "模型连接超时或网络中断，请稍后重试。",
 	context_limit: "请求内容超出模型上下文限制，可缩短内容或新开旁聊后重试。",
+	invalid_image: "图片像素尺寸或格式超出模型限制，请裁剪或分多张图片后重试。",
 	service: "模型服务返回异常，请稍后重试。",
 	stopped: "已手动停止。",
 	restarted: "服务重启导致回复中断。",
@@ -33,6 +35,13 @@ export function classifyFailure(raw: unknown): { code: RequestErrorCode; summary
 	}
 	if (/\b429\b|rate[_\s-]*limit|too\s+many\s+requests|throttl/i.test(text)) {
 		return requestError("rate_limit");
+	}
+	if (
+		/image\s+is\s+too\s+large|image\s+dimensions?|at\s+most\s+\d+\s*pixels|unsupported\s+image|invalid\s+image|image\s+exceeds/i.test(
+			text,
+		)
+	) {
+		return requestError("invalid_image");
 	}
 	if (
 		/context[_\s-]*(?:length|window|limit)|maximum\s+context|too\s+many\s+tokens|token\s+limit|prompt\s+is\s+too\s+long|max_tokens|payload\s+too\s+large|\b413\b/i.test(

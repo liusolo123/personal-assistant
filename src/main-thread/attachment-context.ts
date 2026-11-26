@@ -1,6 +1,7 @@
 // Selects attachments from one authorized conversation and projects task-limited evidence.
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
-import { type Attachment, mimeTypes } from "./attachment-formats.ts";
+import type { Attachment } from "./attachment-formats.ts";
+import { prepareModelImages } from "./attachment-image.ts";
 import { type DocumentFormat, type DocumentPart, readDocument } from "./attachment-parser.ts";
 import type { AttachmentStore } from "./attachment-store.ts";
 import type { AttachmentMount } from "./workspace-tools.ts";
@@ -126,9 +127,8 @@ export async function projectAttachments(
 		if (workspace && use.path && mounts.length < 64) {
 			mounts.push({ hostPath: use.path, path: `/workspace/attachments/${file.id}/${file.name}` });
 		}
-		const mimeType = mimeTypes[file.format];
 		if (file.format === "png" || file.format === "jpeg" || file.format === "webp") {
-			if (images >= 32 || imageBytes + file.size > 10 * 1024 * 1024) {
+			if (images >= 32 || imageBytes >= 10 * 1024 * 1024) {
 				notes.push(`${file.name}：超出本次读图预算，未读取。`);
 				continue;
 			}
@@ -139,16 +139,57 @@ export async function projectAttachments(
 				notes.push(`${file.name}：无法读取原件。`);
 				continue;
 			}
-			imageBytes += bytes.byteLength;
-			images++;
-			content.push(
-				{ type: "text", text: `附件图片：${JSON.stringify(file.name)}` },
-				{
-					type: "image",
-					mimeType,
-					data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
-				},
-			);
+			let prepared: Awaited<ReturnType<typeof prepareModelImages>>;
+			try {
+				prepared = await prepareModelImages(file.format, bytes, readSignal);
+			} catch (error) {
+				if (deadline.aborted && !signal.aborted) notes.push(`${file.name}：图片预处理超时，未读取。`);
+				else if (!signal.aborted)
+					notes.push(`${file.name}：${error instanceof Error ? error.message : "图片尺寸超出处理上限，未读取。"}`);
+				continue;
+			}
+			const totalBytes = prepared.images.reduce((sum, part) => sum + part.bytes.byteLength, 0);
+			if (images + prepared.images.length > 32 || imageBytes + totalBytes > 10 * 1024 * 1024) {
+				notes.push(`${file.name}：超出本次读图预算，未读取。`);
+				continue;
+			}
+			imageBytes += totalBytes;
+			images += prepared.images.length;
+			if (prepared.images.length === 1) {
+				const [single] = prepared.images;
+				content.push(
+					{
+						type: "text",
+						text: prepared.transformed
+							? `附件图片：${JSON.stringify(file.name)}（原图尺寸过大，已按比例缩放后读取）`
+							: `附件图片：${JSON.stringify(file.name)}`,
+					},
+					{
+						type: "image",
+						mimeType: single.mimeType,
+						data: Buffer.from(single.bytes.buffer, single.bytes.byteOffset, single.bytes.byteLength).toString(
+							"base64",
+						),
+					},
+				);
+			} else {
+				content.push({
+					type: "text",
+					text: `附件图片：${JSON.stringify(file.name)}（长图已按从上到下顺序自动切分为 ${prepared.images.length} 段，相邻段有少量重叠）`,
+				});
+				for (const [index, part] of prepared.images.entries()) {
+					content.push(
+						{ type: "text", text: `${JSON.stringify(file.name)} 第 ${index + 1}/${prepared.images.length} 段` },
+						{
+							type: "image",
+							mimeType: part.mimeType,
+							data: Buffer.from(part.bytes.buffer, part.bytes.byteOffset, part.bytes.byteLength).toString(
+								"base64",
+							),
+						},
+					);
+				}
+			}
 			continue;
 		}
 		try {
