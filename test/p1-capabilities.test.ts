@@ -229,8 +229,7 @@ describe("generalized fact records and trackers (ADR 0030)", () => {
 		// Record reading with unit synonym normalization (min -> 分钟) and one mismatched unit (小时)
 		assert.equal(
 			(
-				await runTool(record, "周一读了 45 分钟书，帮我记上", {
-					userRequest: "周一读了 45 分钟书，帮我记上",
+				await runTool(record, "周一读了 45 分钟书", {
 					operation: {
 						kind: "add",
 						fact: { day: "2026-11-23", activity: "阅读", value: 45, unit: "min", notes: "系统设计" },
@@ -241,8 +240,7 @@ describe("generalized fact records and trackers (ADR 0030)", () => {
 		);
 		assert.equal(
 			(
-				await runTool(record, "周二读了 30 分钟书，帮我记上", {
-					userRequest: "周二读了 30 分钟书，帮我记上",
+				await runTool(record, "周二读了 30 分钟书", {
 					operation: {
 						kind: "add",
 						fact: { day: "2026-11-24", activity: "阅读", value: 30, unit: "分钟", notes: "数据库" },
@@ -253,8 +251,7 @@ describe("generalized fact records and trackers (ADR 0030)", () => {
 		);
 		assert.equal(
 			(
-				await runTool(record, "周三读了 1 小时书，帮我记上", {
-					userRequest: "周三读了 1 小时书，帮我记上",
+				await runTool(record, "周三读了 1 小时书", {
 					operation: {
 						kind: "add",
 						fact: { day: "2026-11-25", activity: "阅读", value: 1, unit: "h", notes: "算法" },
@@ -264,18 +261,25 @@ describe("generalized fact records and trackers (ADR 0030)", () => {
 			"ok",
 		);
 
-		// Create weekly_sum tracker for reading minutes (should sum 45 + 30 = 75, excluding 1 小时)
-		const sumCreated = await runTool(manage, "帮我建一个每周阅读时长追踪，按分钟累计", {
-			userRequest: "帮我建一个每周阅读时长追踪，按分钟累计",
-			operation: {
-				kind: "add_tracker",
-				metric: "weekly_sum",
-				name: "每周阅读时长",
-				categories: ["阅读"],
-				unit: "分钟",
+		// Create weekly_sum tracker for reading minutes (always goes through confirmation card per ADR 0035)
+		const sumCreated = await runTool(
+			manage,
+			"帮我建一个每周阅读时长追踪，按分钟累计",
+			{
+				operation: {
+					kind: "add_tracker",
+					metric: "weekly_sum",
+					name: "每周阅读时长",
+					categories: ["阅读"],
+					unit: "分钟",
+				},
 			},
-		});
-		assert.equal(sumCreated.status, "ok");
+			"req-prop-reading",
+		);
+		assert.equal(sumCreated.status, "pending");
+		const readingProp = store.proposals("main").find((item) => item.requestId === "req-prop-reading");
+		assert(readingProp);
+		assert.equal(store.decide(readingProp.id, "accept"), "accepted");
 		const sumTracker = store.trackerNamed("每周阅读时长");
 		assert(sumTracker);
 		const sumWeek = await runTool(query, "看看本周阅读时长", {
@@ -292,14 +296,13 @@ describe("generalized fact records and trackers (ADR 0030)", () => {
 			["2026-11-25", 137, "斤"],
 			["2026-11-26", 68.5, "KG"],
 		] as const) {
-			const res = await runTool(record, `记一下${day}体重 ${val}${unit}`, {
-				userRequest: `记一下${day}体重 ${val}${unit}`,
+			const res = await runTool(record, `${day}体重 ${val}${unit}`, {
 				operation: { kind: "add", fact: { day, activity: "体重", value: val, unit, notes: "" } },
 			});
 			assert.equal(res.status, "ok");
 		}
 
-		// Propose a value_trend tracker without userRequest -> pending confirmation -> accept
+		// Propose a value_trend tracker -> pending confirmation -> accept
 		const proposed = await runTool(
 			manage,
 			"最近我一直在量体重",
@@ -315,11 +318,11 @@ describe("generalized fact records and trackers (ADR 0030)", () => {
 			"req-prop-weight",
 		);
 		assert.equal(proposed.status, "pending");
-		const pendingList = store.proposals("main");
-		assert.equal(pendingList.length, 1);
-		assert.equal(pendingList[0].metric, "value_trend");
-		assert.equal(pendingList[0].unit, "kg");
-		assert.equal(store.decide(pendingList[0].id, "accept"), "accepted");
+		const weightProp = store.proposals("main").find((item) => item.requestId === "req-prop-weight");
+		assert(weightProp);
+		assert.equal(weightProp.metric, "value_trend");
+		assert.equal(weightProp.unit, "kg");
+		assert.equal(store.decide(weightProp.id, "accept"), "accepted");
 
 		const weightTracker = store.trackerNamed("体重趋势");
 		assert(weightTracker);

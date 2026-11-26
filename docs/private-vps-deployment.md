@@ -502,6 +502,15 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active`，近 2 分钟无错误日志，VPS 可用内存约 576 MiB、未使用 Swap（此前已清理 45 个旧 release 与 41 份旧备份，根分区可用空间约 17 GiB）。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、`/assets/index-DuLmh9N6.js` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-p1-capabilities-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
 
+## 42. 模型自主判断事实记录与目标工具授权放宽上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-model-driven-goal-record-01`，上一版 `/opt/personal-assistant/releases/20261126-image-slice-fix-01` 保留。依据 [ADR 0035](adr/0035-model-driven-goal-recording.md) 将 `save_goal_record` 调整为由模型自主判断记录本人已发生的打卡/目标相关事实（含本会话上传的运动/健康数据截图与纠错，成功后简短顺带告知），并移除 `manage_goals` 的 `userRequest` 原文逐字校验。
+- [goal-tool.ts](../src/main-thread/goal-tool.ts) 移除 `save_goal_record` 与 `manage_goals` 的 `userRequest` 参数与原文校验；`add_tracker` 与 `edit_tracker` 统一走聊天内「是/否」确认卡片，其余目标/资料/关联/暂停恢复操作由模型按用户明确意图直接执行。[main-thread.ts](../src/main-thread/main-thread.ts) 对本会话附件任务默认开放 `recordFromAttachment`（不再受 `requestsAttachmentRecord` 正则拦截），跨会话附件回读保持只读禁止写入，并移除旧的 `awaitingAttachment` 服务端硬回复拦截。未改动前端、依赖、数据库结构、systemd、Nginx、登录或模型策略配置。
+- 本地 `npm run format`、`npm run check`（145 个文件零警告）与 [goal.test.ts](../test/goal.test.ts)、[p1-capabilities.test.ts](../test/p1-capabilities.test.ts)（16/16，含 Chromium）及 [main-thread.test.ts](../test/main-thread.test.ts) 的 `chat attachments` 套件（10/10，含 Chromium）全部通过。
+- 切换前与停服后均确认 `assistant`（7 队列）与 `lxy`（2 队列）全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/model-driven-goal-record-20261126T143155Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active`，近 2 分钟无错误日志，VPS 可用内存约 552 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、`/assets/index-DuLmh9N6.js` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-image-slice-fix-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
+
 ## 41. 后台工作引擎与通知底座上线（阶段 2）
 
 - 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-proactive-jobs-01`，上一版 `/opt/personal-assistant/releases/20261126-p1-capabilities-01` 保留。依据 [ADR 0032](adr/0032-background-job-execution-and-isolation.md)、[ADR 0033](adr/0033-scheduled-jobs-and-task-management.md)、[ADR 0034](adr/0034-proactive-messages-and-notification-events.md)、更新后的 [GLOSSARY.md](GLOSSARY.md) 与 `.scratch/proactive-jobs/spec.md`，落地每账号独立的后台定时任务引擎与统一主动通知底座：

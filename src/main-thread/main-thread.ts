@@ -5,13 +5,7 @@ import { setImmediate as nextTick } from "node:timers/promises";
 import type { UserMessage } from "@earendil-works/pi-ai";
 import { type AgentSession, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SearchClient } from "./anysearch.ts";
-import {
-	isAttachmentSupplement,
-	isAttachmentTaskRequest,
-	projectAttachments,
-	requestsAttachmentRecord,
-	selectAttachments,
-} from "./attachment-context.ts";
+import { projectAttachments, selectAttachments } from "./attachment-context.ts";
 import type { Attachment } from "./attachment-formats.ts";
 import { excerpts, historyAnswer } from "./history.ts";
 import { type MemoryAccess, memoryEvidenceKey } from "./memory-context.ts";
@@ -786,22 +780,6 @@ export class MainThread {
 		const prior = this.#store.priorRequest(row.requestId);
 		const previous = prior?.status === "completed" ? prior : undefined;
 		if (files.length) {
-			if (
-				previous &&
-				isAttachmentSupplement(row.text) &&
-				this.#store.awaitsAttachment(previous.requestId) &&
-				row.receivedAt >= previous.receivedAt &&
-				row.receivedAt - previous.receivedAt <= 24 * 60 * 60 * 1000
-			) {
-				const user = readHistory(this.#manager).get(previous.requestId)?.user;
-				if (user) {
-					const text = messageText(user.message.content);
-					return this.#promptWithAttachments(active, running, startId, files, this, undefined, {
-						...previous,
-						text,
-					});
-				}
-			}
 			return this.#promptWithAttachments(active, running, startId, files, this);
 		}
 		const selected = selectAttachments(row.text, this.attachments.inHistory());
@@ -814,11 +792,6 @@ export class MainThread {
 			return this.#replyLocally(running, resolved.message);
 		}
 		if (resolved.kind === "read") return this.#promptWithAttachments(active, running, startId, resolved.files, this);
-		if (isAttachmentTaskRequest(row.text) && requestsAttachmentRecord(row.text)) {
-			active.attachmentTask = true;
-			this.#store.markAwaitingAttachment(row.requestId);
-			return this.#replyLocally(running, "请上传要分析和记录的数据，或直接发训练日期、项目和详情。");
-		}
 		return this.#prompt(active, running, startId);
 	}
 
@@ -842,7 +815,7 @@ export class MainThread {
 			signal,
 			owner === this && this.#options.workspaceEnabled === true,
 		);
-		if (requestsAttachmentRecord(task.text) && !source)
+		if (!source)
 			active.recordFromAttachment = { ...task, requestId: row.requestId, continuation: previous ? true : undefined };
 		const workspace: WorkspaceAccess = { mounts: projection.mounts, results: new Map() };
 		active.workspace = workspace;

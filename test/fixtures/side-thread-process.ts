@@ -124,17 +124,12 @@ const directory = await ThreadDirectory.open({
 							result.includes("已记录") ? "已记录训练" : result.includes("未重复记录") ? "已去重" : "未新增训练",
 						);
 					}
-					const exercise = evidence.find(({ file }) => file === "workout.md");
+					const exercise = evidence.find(({ file }) => file.startsWith("workout") && file.endsWith(".md"));
 					if (exercise) {
 						const date = /2025-11-2[23](?=.*5 公里)/.exec(exercise.text);
 						assert(date);
 						return fauxAssistantMessage(
 							fauxToolCall("save_goal_record", {
-								userRequest: text.startsWith("帮我分析这份附件")
-									? "帮我分析这份附件"
-									: text.startsWith("帮我分析和记录这次的运动数据")
-										? "帮我分析和记录这次的运动数据"
-										: "帮我分析和记录",
 								operation: { kind: "add", fact: { day: date[0], activity: "outdoor", notes: "5 公里" } },
 							}),
 						);
@@ -224,7 +219,6 @@ const directory = await ThreadDirectory.open({
 					if (text === workout || text === recordFirst) {
 						return fauxAssistantMessage(
 							fauxToolCall(record.name, {
-								userRequest: text === workout ? "这次帮我记一下。" : "帮我记下昨晚七点半在户外跑了五公里。",
 								operation: {
 									kind: "add",
 									fact: { day: "昨天", time: "19:30", activity: "outdoor", notes: "5 公里" },
@@ -243,7 +237,6 @@ const directory = await ThreadDirectory.open({
 					if (text === compound)
 						return fauxAssistantMessage(
 							fauxToolCall(record.name, {
-								userRequest: "把昨晚七点的户外跑记上",
 								operation: { kind: "add", fact: { day: "昨天", time: "19:00", activity: "outdoor" } },
 							}),
 						);
@@ -259,7 +252,6 @@ const directory = await ThreadDirectory.open({
 							const [tracker] = data.trackers;
 							return fauxAssistantMessage(
 								fauxToolCall(manage.name, {
-									userRequest: "把每周跑步次数改成只算户外跑。",
 									operation: {
 										kind: "edit_tracker",
 										trackerId: tracker.id,
@@ -273,7 +265,6 @@ const directory = await ThreadDirectory.open({
 					if (text.startsWith("请解释这句"))
 						return fauxAssistantMessage(
 							fauxToolCall(manage.name, {
-								userRequest: "帮我新建运动目标",
 								operation: { kind: "create_goal", title: "运动" },
 							}),
 						);

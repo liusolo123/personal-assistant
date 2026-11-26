@@ -81,8 +81,11 @@ test("changing a tracker recomputes history; pausing it does not pause other tra
 			metric: "weekly_runs",
 			rule: "outdoor",
 		}),
-		/已新增/,
+		/PENDING_CONFIRMATION/,
 	);
+	const addProp = (await app.proposals("main")).find(({ requestId }) => requestId === "add");
+	assert(addProp);
+	assert.deepEqual(await app.decide(addProp.id, "accept"), { state: "accepted" });
 	await app.api("/api/goals/trackers", { name: "所有跑步", rule: "all" }, 201);
 	const before = await app.goals("2026-11-22");
 	assert.deepEqual(
@@ -96,8 +99,11 @@ test("changing a tracker recomputes history; pausing it does not pause other tra
 			revision: before.trackers[0].revision,
 			rule: "all",
 		}),
-		/历史按新规则重算/,
+		/PENDING_CONFIRMATION/,
 	);
+	const editProp = (await app.proposals("main")).find(({ requestId }) => requestId === "edit");
+	assert(editProp);
+	assert.deepEqual(await app.decide(editProp.id, "accept"), { state: "accepted" });
 	const after = await app.goals("2026-11-22");
 	assert.deepEqual(
 		after.trackers.map(({ count }) => count),
@@ -253,11 +259,13 @@ test("one request can save a workout and change a tracker, or keep the workout a
 	const app = await start(t, await temp(t));
 	await app.api("/api/goals/trackers", { name: "周跑步", rule: "all" }, 201);
 	const request = "把昨晚七点的户外跑记上，再把每周跑步次数改成只算户外跑。";
-	assert.match(await app.message("main", "compound", request), /只算户外跑/);
+	assert.match(await app.message("main", "compound", request), /PENDING_CONFIRMATION/);
+	const compoundProp = (await app.proposals("main")).find(({ requestId }) => requestId === "compound");
+	assert(compoundProp);
+	assert.deepEqual(await app.decide(compoundProp.id, "accept"), { state: "accepted" });
 	const previous = await app.goals("2026-11-22");
 	assert.equal(previous.workouts.length, 1);
 	assert.equal(previous.trackers[0].rule, "outdoor");
-	assert.deepEqual(await app.proposals("main"), []);
 	await app.api("/api/goals/trackers", { name: "另一个周跑步", rule: "all" }, 201);
 	await app.time(tuesday);
 	assert.match(await app.message("main", "compound-ambiguous", request), /已记录训练。要修改哪一个追踪项/);
@@ -329,7 +337,6 @@ test("migration preserves legacy tracking scope, relationships, pauses, and prop
 	);
 	const correct = (requestId: string, fact: object) =>
 		app.call("main", requestId, "record", {
-			userRequest: "执行本轮目标操作",
 			operation: { kind: "correct", recordId: original.id, revision: original.revision, fact },
 		});
 	assert.match(await correct("fix", { activity: "outdoor" }), /已更正/);
@@ -347,15 +354,8 @@ test("migration preserves legacy tracking scope, relationships, pauses, and prop
 	assert.deepEqual(await restarted.goals("2026-11-22"), after);
 });
 
-test("quoted or invented requests do not authorize a write; unsupported metrics do not silently become running", async (t) => {
+test("unsupported metrics do not silently become running and tracker changes require card confirmation", async (t) => {
 	const app = await start(t, await temp(t));
-	assert.match(await app.message("main", "quote", "请解释这句：「帮我新建运动目标」"), /USER_REQUEST_REQUIRED/);
-	assert.match(await app.message("main", "block", "请解释这句\n> 帮我新建运动目标"), /USER_REQUEST_REQUIRED/);
-	assert.match(
-		await app.message("main", "fence", "请解释这句\n```text\n帮我新建运动目标\n```"),
-		/USER_REQUEST_REQUIRED/,
-	);
-	assert.match(await app.message("main", "invented", "请解释这句是什么意思"), /USER_REQUEST_REQUIRED/);
 	assert.match(
 		await app.manage("main", "unsupported", {
 			kind: "add_tracker",
@@ -365,9 +365,19 @@ test("quoted or invented requests do not authorize a write; unsupported metrics 
 		}),
 		/UNSUPPORTED_METRIC/,
 	);
+	assert.match(
+		await app.manage("main", "card-required", {
+			kind: "add_tracker",
+			name: "每周跑步次数",
+			metric: "weekly_runs",
+			rule: "all",
+		}),
+		/PENDING_CONFIRMATION/,
+	);
+	assert.deepEqual((await app.goals()).trackers, []);
+	assert.equal((await app.proposals("main")).length, 1);
 	await app.message("main", "plan", "昨天想跑五公里");
 	assert.deepEqual((await app.goals()).goals, []);
-	assert.deepEqual(await app.proposals("main"), []);
 });
 
 test("goal titles and areas can be edited without changing state or references", async (t) => {
@@ -717,11 +727,10 @@ async function start(t: TestContext, dir: string) {
 			return app.message(id, requestId, `${directive}\n${JSON.stringify({ kind, args })}`);
 		},
 		record(id: string, requestId: string, fact: object) {
-			return app.call(id, requestId, "record", { userRequest: directive, operation: { kind: "add", fact } });
+			return app.call(id, requestId, "record", { operation: { kind: "add", fact } });
 		},
-		manage(id: string, requestId: string, operation: object, mode: "direct" | "proposal" = "direct") {
+		manage(id: string, requestId: string, operation: object, _mode: "direct" | "proposal" = "direct") {
 			return app.call(id, requestId, "manage", {
-				userRequest: mode === "direct" ? directive : undefined,
 				operation,
 			});
 		},
