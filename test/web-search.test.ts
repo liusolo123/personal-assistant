@@ -39,10 +39,7 @@ const secondPage = "https://link-only.example/";
 const thirdPage = "https://weather.example/overview";
 const fourthPage = "https://weather.example/details";
 const fifthPage = "https://weather.example/extra";
-const pdfPage = "https://weather.example/report.pdf";
 const rejectedPageUrls = [
-	pdfPage,
-	"https://weather.example/report%2EPDF",
 	"file:///report.html",
 	"/report.html",
 	"https://user:password@weather.example/",

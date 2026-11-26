@@ -13,11 +13,26 @@ export const statusLabels: Record<RequestStatus, string> = {
 	unconfirmed: "未确认接收",
 };
 
-export const ruleLabels: Record<TrackerProposal["rule"], string> = {
+export const ruleLabels: Record<"all" | "outdoor" | "treadmill", string> = {
 	all: "所有跑步",
 	outdoor: "只算户外跑",
 	treadmill: "只算跑步机",
 };
+
+const builtinCategoryLabels: Record<string, string> = {
+	run: "跑步",
+	outdoor: "户外跑",
+	treadmill: "跑步机",
+	strength: "力量训练",
+};
+
+export function formatProposalRule(proposal: TrackerProposal): string {
+	if (proposal.rule) return ruleLabels[proposal.rule];
+	const cats = (proposal.categories ?? []).map((item) => builtinCategoryLabels[item] ?? item).join(" / ");
+	if (proposal.metric === "weekly_sum") return `每周累计（${cats}${proposal.unit ? ` · ${proposal.unit}` : ""}）`;
+	if (proposal.metric === "value_trend") return `数值趋势（${cats}${proposal.unit ? ` · ${proposal.unit}` : ""}）`;
+	return `每周计次（${cats}）`;
+}
 
 export const timeFormat = new Intl.DateTimeFormat("zh-CN", {
 	month: "numeric",

@@ -879,7 +879,7 @@ describe("thread context controls", () => {
 	);
 
 	test(
-		"archived history needs one unambiguous request and never enters future model or compaction inputs",
+		"archived history is read via model tools with a two-thread budget and never enters persisted tool results or compaction inputs",
 		{ timeout: 30_000 },
 		async (t) => {
 			const dir = await dataDir(t);
@@ -887,6 +887,7 @@ describe("thread context controls", () => {
 			const url = await worker.url();
 			const source = await createSide(url, "旧计划");
 			const duplicate = await createSide(url, "旧计划");
+			const third = await createSide(url, "第三旁聊");
 			const path = `/api/threads/${source}`;
 			await postSide(
 				url,
@@ -903,33 +904,16 @@ describe("thread context controls", () => {
 				{ requestId: "different", text: "archive-marker different-source-xyz" },
 				202,
 			);
+			await postSide(url, third, "messages", { requestId: "third", text: "archive-marker third-source-xyz" }, 202);
 			await waitFor(
 				() => snapshot(url, path),
 				({ requests }) => requests[1]?.status === "completed",
 			);
+			await waitFor(
+				() => snapshot(url, `/api/threads/${third}`),
+				({ requests }) => requests[0]?.status === "completed",
+			);
 			await postSide(url, source, "archive", {}, 200);
-			await postSide(
-				url,
-				"main",
-				"messages",
-				{ requestId: "ambiguous", text: "帮我看看旧计划里上次关于 archive-marker 是怎么说的？" },
-				409,
-			);
-			await postSide(
-				url,
-				"main",
-				"messages",
-				{ requestId: "missing", text: "帮我看看『不存在』里上次怎么说的？" },
-				409,
-			);
-			await postSide(
-				url,
-				"main",
-				"messages",
-				{ requestId: "unspecified", text: "帮我看看其他会话里之前怎么说的？" },
-				409,
-			);
-			assert.deepEqual((await snapshot(url)).requests, []);
 			const sourceFile = join(dir, "threads", source, "main.jsonl");
 			const original = await readFile(sourceFile, "utf8");
 			const main = await events(t, url);
@@ -941,46 +925,14 @@ describe("thread context controls", () => {
 			await worker.output(/isolated paraphrase/);
 			const mainFile = join(dir, "main.jsonl");
 			assert.doesNotMatch(await readFile(mainFile, "utf8"), /archive-value-xyz/);
-			await postSide(url, duplicate, "rename", { title: "另一个计划" }, 200);
-			await postSide(
-				url,
-				"main",
-				"messages",
-				{ requestId: "multiple", text: "帮我看看旧计划和另一个计划里上次怎么说的？" },
-				409,
-			);
-			await postSide(
-				url,
-				"main",
-				"messages",
-				{ requestId: "multiple-clauses", text: "帮我看看旧计划里上次怎么说的，再查一下另一个计划会话里的安排。" },
-				409,
-			);
+			await submit(url, "budget", "check cross-thread budget");
+			assert.equal((await main.nextRequest("budget", "completed")).replies.at(-1)?.text, "Budget capped");
 			await submit(url, "quote", "把『旧计划』里关于 archive-marker 的原话发给我。");
 			assert.equal(
 				(await main.nextRequest("quote", "completed")).replies.at(-1)?.text,
 				"来源会话：旧计划\n\n原话：archive-value-xyz",
 			);
 			await worker.output(/isolated quote/);
-			for (const [requestId, text] of [
-				["mention", "我记得有一个会话叫旧计划。"],
-				["statement", "旧计划里上次说过跑步安排。"],
-				["topic", "帮我看看旧计划，最近天气怎么样？"],
-				["title-prefix", "帮我看看旧计划中心里上次怎么说的。"],
-				["negative", "不要查旧计划里的 archive-marker。"],
-				["quotation", "“帮我看看旧计划里上次关于 archive-marker 怎么说的？”"],
-				["reported", "别人说：帮我看看旧计划里上次关于 archive-marker 怎么说的。"],
-				["example", "帮我看看旧计划里上次怎么说的？这个只是一个例子。"],
-				["no-inheritance", "再看看那件事有哪些细节。"],
-			]) {
-				await submit(url, requestId, text);
-				assert.equal((await main.nextRequest(requestId, "completed")).replies.at(-1)?.text, "Reply from main");
-			}
-			await submit(url, "source-first", "从旧计划旁聊里帮我查一下 archive-marker，不用引用原话。");
-			assert.equal(
-				(await main.nextRequest("source-first", "completed")).replies.at(-1)?.text,
-				"来源会话：旧计划\n\nTemporary paraphrase",
-			);
 			await submit(url, "local-old", "local-marker local-secret-xyz");
 			await submit(url, "padding", "target history padding ".repeat(3700));
 			await main.nextRequest("padding", "completed");
@@ -995,7 +947,7 @@ describe("thread context controls", () => {
 			const resultEntries = entries.filter(
 				(entry) => entry.type === "message" && entry.message.role === "toolResult",
 			);
-			assert.equal(resultEntries.length, 2);
+			assert(resultEntries.length >= 4);
 			assert.doesNotMatch(JSON.stringify(resultEntries), /archive-value-xyz|local-secret-xyz/);
 			assert.equal(await readFile(sourceFile, "utf8"), original);
 			assert.equal((await threadRows(url)).find(({ id }) => id === source)?.state, "archived");

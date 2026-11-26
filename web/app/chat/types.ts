@@ -107,7 +107,10 @@ export type TrackerProposal = {
 	requestId: string;
 	trackerId: string | null;
 	name: string;
-	rule: "all" | "outdoor" | "treadmill";
+	metric?: "weekly_count" | "weekly_sum" | "value_trend";
+	rule: "all" | "outdoor" | "treadmill" | null;
+	categories?: string[];
+	unit?: string | null;
 	state: "pending" | "accepted" | "declined" | "stale";
 	legacyScope?: 0 | 1;
 };

@@ -197,6 +197,21 @@ export class MemoryStore {
 		return { kind: "saved" };
 	}
 
+	/** Irreversibly forgets one entry requested in chat after checking its visible version (ADR 0029). */
+	forgetTarget(target: MemoryTarget, source: string): "forgotten" | "conflict" | "invalid" {
+		const current = this.markdown();
+		const entries = memoryEntries(current);
+		const versions = this.#ledger.entryVersions();
+		const entry = entries.find(
+			(candidate) => candidate.id === target.id && entryVersion(current, candidate, versions) === target.version,
+		);
+		if (!entry) return "conflict";
+		const markdown = place(current, entries, entry);
+		if (markdown === undefined) return "invalid";
+		this.#commit(current, markdown, { changes: [{ kind: "forget", entries: 1 }], source, forget: entry });
+		return "forgotten";
+	}
+
 	confirm(version: string, id: string): Outcome {
 		const current = this.snapshot();
 		const entries = memoryEntries(current.markdown);

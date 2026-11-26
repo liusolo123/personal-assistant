@@ -107,7 +107,7 @@ async function start(t: TestContext) {
 				refreshOnCreate: false,
 			});
 			runtime.registerNativeProvider(faux.provider);
-			const customTools = [tool, history.tool, memory.tool, ...goals.tools, ...search, output];
+			const customTools = [tool, ...history.tools, memory.tool, ...goals.tools, ...search, output];
 			faux.appendResponses(
 				Array.from({ length: 64 }, () => ({ messages }) => {
 					const names = getCurrentTools(messages).map(({ name }) => name);
@@ -129,17 +129,32 @@ async function start(t: TestContext) {
 					const results = messages.slice(userIndex + 1).filter((message) => message.role === "toolResult");
 					observed.push(JSON.stringify(messages));
 					if (results.length === 0) {
+						if (text.includes("「运动」") && names.includes("list_threads"))
+							return fauxAssistantMessage(fauxToolCall("list_threads", {}));
 						if (/联网|核对/.test(text) || text.startsWith("{"))
 							return fauxAssistantMessage(fauxToolCall("web_search", { query: "公开资料" }));
 						return fauxAssistantMessage("好的");
 					}
+					if (results.length === 1 && results[0].toolName === "list_threads") {
+						const listText = results[0].content.find((item) => item.type === "text")?.text ?? "[]";
+						const threads = JSON.parse(listText) as { id: string; title: string }[];
+						const target = threads.find(({ title }) => title === "运动");
+						assert(target, `missing 运动 thread in ${listText}`);
+						return fauxAssistantMessage([
+							fauxToolCall("read_thread_history", { threadId: target.id, keywords: "跑步" }),
+							fauxToolCall("web_search", { query: "公开资料" }),
+						]);
+					}
 					const snippets = results.flatMap(({ content }) =>
 						content.flatMap((item) => (item.type === "text" ? [item.text] : [])),
 					);
+					const prefix = snippets.some((snippet) => snippet.includes("来源会话「运动」"))
+						? "来源会话：运动\n"
+						: "";
 					return fauxAssistantMessage(
-						snippets
+						`${prefix}${snippets
 							.map((snippet) => (snippet.includes("公开摘要") ? "据摘要：公开资料已核对" : snippet))
-							.join("\n"),
+							.join("\n")}`,
 					);
 				}),
 			);

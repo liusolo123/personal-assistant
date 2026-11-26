@@ -13,6 +13,8 @@ import type { SearchAccess } from "./search-tool.ts";
 export type ResolvedAddress = { address: string; family: number };
 export type FetchLookup = (hostname: string) => Promise<ResolvedAddress[]>;
 export type FetchRequest = (url: URL, options: { lookup: LookupFunction }) => ClientRequest;
+export type PublicBytes = { bytes: Uint8Array; mime: string; finalUrl: string; truncated: boolean };
+export type PublicByteFetcher = (url: string, signal: AbortSignal) => Promise<PublicBytes>;
 
 const maxBytes = 20 * 1024 * 1024;
 const maxRedirects = 5;
@@ -110,6 +112,100 @@ async function download(
 		}
 	}
 	throw new Error("重定向次数过多");
+}
+
+export async function fetchPublicBytes(
+	input: string,
+	signal: AbortSignal,
+	lookupHost: FetchLookup = defaultLookup,
+	requestImpl: FetchRequest = defaultRequest,
+): Promise<PublicBytes> {
+	const start = publicFileUrl(input);
+	if (!start) throw new Error("只接受公开 HTTP(S) 链接，不支持内网地址、字面 IP 或带凭据的链接");
+	let url = start;
+	for (let hop = 0; hop <= maxRedirects; hop++) {
+		const addresses = await lookupHost(url.hostname);
+		if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address)))
+			throw new Error("目标没有可公开访问的地址");
+		try {
+			return await fetchBytesOnce(url, addresses[0], requestImpl, signal);
+		} catch (error) {
+			if (error instanceof Redirect) {
+				const next = publicFileUrl(new URL(error.location, url).href);
+				if (!next) throw new Error("重定向目标不是公开地址");
+				url = next;
+				continue;
+			}
+			throw error;
+		}
+	}
+	throw new Error("重定向次数过多");
+}
+
+function fetchBytesOnce(
+	url: URL,
+	address: ResolvedAddress,
+	requestImpl: FetchRequest,
+	signal: AbortSignal,
+): Promise<PublicBytes> {
+	return new Promise((resolve, reject) => {
+		const request = requestImpl(url, {
+			lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
+		});
+		const timer = setTimeout(() => request.destroy(new Error("下载超时")), timeoutMs);
+		const abort = () => request.destroy(new Error("已停止"));
+		signal.addEventListener("abort", abort, { once: true });
+		request.on("error", (error) => {
+			cleanup();
+			reject(error);
+		});
+		request.on("response", (response) => {
+			const status = response.statusCode ?? 0;
+			const location = response.headers.location;
+			if ([301, 302, 303, 307, 308].includes(status) && location) {
+				response.resume();
+				cleanup();
+				reject(new Redirect(location));
+				return;
+			}
+			if (status < 200 || status >= 300) {
+				response.resume();
+				cleanup();
+				reject(new Error(`目标返回 HTTP ${status}`));
+				return;
+			}
+			const mime = response.headers["content-type"] ?? "application/octet-stream";
+			const chunks: Buffer[] = [];
+			let bytes = 0;
+			let truncated = false;
+			const finish = (error?: Error) => {
+				cleanup();
+				if (error) reject(error);
+				else resolve({ bytes: Buffer.concat(chunks), mime, finalUrl: url.href, truncated });
+			};
+			response.on("data", (chunk: Buffer) => {
+				if (truncated) return;
+				const remaining = maxBytes - bytes;
+				if (chunk.length >= remaining) {
+					truncated = true;
+					chunks.push(chunk.subarray(0, remaining));
+					bytes = maxBytes;
+					response.destroy();
+					finish();
+					return;
+				}
+				bytes += chunk.length;
+				chunks.push(chunk);
+			});
+			response.on("end", () => finish());
+			response.on("error", (error) => finish(error));
+		});
+		request.end();
+		function cleanup() {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", abort);
+		}
+	});
 }
 
 class Redirect {

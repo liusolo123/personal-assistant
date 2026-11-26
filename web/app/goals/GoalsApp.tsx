@@ -3,13 +3,16 @@ import { Modal } from "../shared/Modal.tsx";
 import { apiRequest } from "../shared/session.ts";
 import { EntryRow, GoalDetail, NotFound, TrackerDetail } from "./GoalViews.tsx";
 import {
-	type Activity,
 	activityLabels,
+	type BuiltinActivity,
+	categoryLabel,
+	formatTrackerRule,
+	formatTrackerSchedule,
+	formatTrackerSummary,
 	formatWeekRange,
 	type GoalMaterial,
 	type GoalsSnapshot,
 	type RunRule,
-	ruleLabels,
 	type Workout,
 } from "./types.ts";
 
@@ -40,7 +43,7 @@ export function GoalsApp() {
 	const [editingWorkout, setEditingWorkout] = useState<Workout | undefined>();
 	const [workoutDay, setWorkoutDay] = useState("");
 	const [workoutTime, setWorkoutTime] = useState("");
-	const [workoutActivity, setWorkoutActivity] = useState<Activity>("run");
+	const [workoutActivity, setWorkoutActivity] = useState<BuiltinActivity>("run");
 	const [workoutNotes, setWorkoutNotes] = useState("");
 	const [deletingWorkout, setDeletingWorkout] = useState<Workout | undefined>();
 
@@ -167,7 +170,9 @@ export function GoalsApp() {
 		setEditingWorkout(workout);
 		setWorkoutDay(workout.day);
 		setWorkoutTime(workout.time ?? "");
-		setWorkoutActivity(workout.activity);
+		setWorkoutActivity(
+			Object.hasOwn(activityLabels, workout.activity) ? (workout.activity as BuiltinActivity) : "run",
+		);
 		setWorkoutNotes(workout.notes);
 	}
 
@@ -296,8 +301,8 @@ export function GoalsApp() {
 											<EntryRow
 												key={tracker.id}
 												title={tracker.name}
-												meta={`${ruleLabels[tracker.rule]} · 按周一至周日统计`}
-												tail={tracker.count === null ? "暂停期间" : `已记录 ${tracker.count} 次`}
+												meta={`${formatTrackerRule(tracker)} · ${formatTrackerSchedule(tracker)}`}
+												tail={formatTrackerSummary(tracker)}
 												marker="tracker"
 												accentTail={tracker.count !== null}
 												tailClassName="goal-count"
@@ -461,9 +466,9 @@ export function GoalsApp() {
 						<select
 							id="edit-workout-activity"
 							value={workoutActivity}
-							onChange={(event) => setWorkoutActivity(event.target.value as Activity)}
+							onChange={(event) => setWorkoutActivity(event.target.value as BuiltinActivity)}
 						>
-							{(Object.entries(activityLabels) as [Activity, string][]).map(([value, label]) => (
+							{(Object.entries(activityLabels) as [BuiltinActivity, string][]).map(([value, label]) => (
 								<option key={value} value={value}>
 									{label}
 								</option>
@@ -505,7 +510,7 @@ export function GoalsApp() {
 				{deletingWorkout && (
 					<p className="confirm-preview">
 						{[
-							activityLabels[deletingWorkout.activity],
+							categoryLabel(deletingWorkout.activity),
 							deletingWorkout.time ? `${deletingWorkout.day} ${deletingWorkout.time}` : deletingWorkout.day,
 							deletingWorkout.notes,
 						]

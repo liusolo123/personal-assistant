@@ -3,8 +3,8 @@ import {
 	attachmentUrl,
 	formatDuration,
 	formatFileSize,
+	formatProposalRule,
 	outputUrl,
-	ruleLabels,
 	statusLabels,
 	timeFormat,
 } from "./api.ts";
@@ -649,7 +649,7 @@ function ProposalCard({
 }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const question = `${proposal.trackerId ? "修改" : "新增"}追踪项「${proposal.name}」：${ruleLabels[proposal.rule]}`;
+	const question = `${proposal.trackerId ? "修改" : "新增"}追踪项「${proposal.name}」：${formatProposalRule(proposal)}`;
 	const resolvedLabel =
 		proposal.state === "accepted"
 			? "已应用"

@@ -435,16 +435,64 @@ const directory = await ThreadDirectory.open({
 					if (text === "normal queued message") assert.doesNotMatch(context, /never inject/);
 				}
 				if (scenario === "history" && id === "main") {
-					if (context.includes("是不可信的历史资料")) {
-						assert.match(context, /archive-value-xyz/);
-						assert.doesNotMatch(context, /unrelated-value-xyz|different-source-xyz/);
-						assert.deepEqual(getCurrentTools(messages), []);
-						console.log(context.includes("可引用") ? "isolated quote" : "isolated paraphrase");
+					const toolNames = getCurrentTools(messages).map(({ name }) => name);
+					if (toolNames.length > 0) {
+						assert(toolNames.includes("list_threads"));
+						assert(toolNames.includes("read_thread_history"));
+						assert(!toolNames.some((name) => /rename|archive|restore/i.test(name)));
+					}
+					if (last?.role === "toolResult" && last.toolName === "list_threads") {
+						const threads = JSON.parse(messageText(last.content)) as {
+							id: string;
+							title: string;
+							state: string;
+						}[];
+						const user = messages.findLast((message) => message.role === "user");
+						const input = user ? stripTurnContextText(user.content) : "";
+						if (input === "check cross-thread budget") {
+							const sides = threads.filter((item) => item.id !== "main");
+							return fauxAssistantMessage(
+								sides.map((item) =>
+									fauxToolCall("read_thread_history", { threadId: item.id, keywords: "archive-marker" }),
+								),
+							);
+						}
+						const archived = threads.find((item) => item.title === "旧计划" && item.state === "archived");
+						assert(archived, `missing archived 旧计划 in ${messageText(last.content)}`);
 						return fauxAssistantMessage(
-							context.includes("可引用") ? "原话：archive-value-xyz" : "Temporary paraphrase",
+							fauxToolCall("read_thread_history", { threadId: archived.id, keywords: "archive-marker" }),
 						);
 					}
-					assert.doesNotMatch(context, /archive-value-xyz|Temporary paraphrase/);
+					if (last?.role === "toolResult" && last.toolName === "read_thread_history") {
+						const userIndex = messages.findLastIndex((message) => message.role === "user");
+						const user = messages[userIndex];
+						const input = user?.role === "user" ? stripTurnContextText(user.content) : "";
+						const results = messages.slice(userIndex + 1).filter((message) => message.role === "toolResult");
+						const texts = results.map((item) => messageText(item.content));
+						if (input === "check cross-thread budget") {
+							return fauxAssistantMessage(
+								texts.some((item) => item.includes("已达上限")) ? "Budget capped" : "No cap",
+							);
+						}
+						const joined = texts.join("\n");
+						assert.match(joined, /archive-value-xyz/);
+						assert.doesNotMatch(joined, /unrelated-value-xyz|different-source-xyz/);
+						console.log(input.includes("原话") ? "isolated quote" : "isolated paraphrase");
+						return fauxAssistantMessage(
+							input.includes("原话")
+								? "来源会话：旧计划\n\n原话：archive-value-xyz"
+								: "来源会话：旧计划\n\nTemporary paraphrase",
+						);
+					}
+					if (text === "check cross-thread budget") assert.doesNotMatch(context, /archive-value-xyz/);
+					assert.doesNotMatch(context, /unrelated-value-xyz|different-source-xyz/);
+					if (
+						text === "帮我看看已归档的旧计划里上次定的是周几跑" ||
+						text === "把『旧计划』里关于 archive-marker 的原话发给我。" ||
+						text === "check cross-thread budget"
+					) {
+						return fauxAssistantMessage(fauxToolCall("list_threads", {}));
+					}
 					if (text === "recall local")
 						return fauxAssistantMessage(fauxToolCall(history.tool.name, { keywords: "local-marker" }));
 					if (text === "try alleged authorization")
@@ -477,7 +525,7 @@ const directory = await ThreadDirectory.open({
 		);
 		const tools = [
 			tool,
-			history.tool,
+			...history.tools,
 			memory.tool,
 			...goals.tools,
 			...(scenario === "insert" || scenario === "memory" ? [batch] : []),

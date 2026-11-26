@@ -45,12 +45,6 @@ test("ordinary requests get the full latest list, even after tools; history and 
 	assert.equal(calls[1].markdown, empty);
 	assert.equal(calls[2].markdown, edited.markdown);
 	assert.doesNotMatch(calls[2].context, /history-source-xyz/);
-	const lookup = await app.message("main", "history", "帮我看看读书笔记里关于读书清单的作者");
-	assert.match(lookup.replies[0].text, /来源会话：读书笔记/);
-	const isolated = app.calls().at(-1);
-	assert.equal(isolated?.markdown, null);
-	assert.match(isolated?.context ?? "", /history-source-xyz/);
-	assert.doesNotMatch(isolated?.context ?? "", /shared-memory-only-xyz/);
 	const corrected = await app.message(side, "correct", "把记忆里的纯音乐改成我工作时喜欢人声");
 	assert.equal(corrected.replies.at(-1)?.text, "已记忆");
 	await app.message("main", "after", "next ordinary");
@@ -440,15 +434,13 @@ test("a manual save keeps entries inside the two sections and a move confirms an
 	assert.equal(edited.changes[0].kind, "edit");
 });
 
-test("ordinary requests carry active goal titles; history lookups and ended goals do not", async (t) => {
+test("ordinary requests carry active goal titles; ended goals do not", async (t) => {
 	const app = await start(t, await temp(t));
 	await app.message("main", "open", "open main");
 	const goal = (await app.api("/api/goals", { title: "备战半马-goal-xyz" }, 200)) as { id: string };
 	const side = await app.create("读书笔记");
 	await app.message(side, "evidence", "读书清单的作者是 history-source-xyz");
 	assert.match(app.calls().at(-1)?.context ?? "", /备战半马-goal-xyz/);
-	await app.message("main", "history", "帮我看看读书笔记里关于读书清单的作者");
-	assert.doesNotMatch(app.calls().at(-1)?.context ?? "", /备战半马-goal-xyz/);
 	await app.api(`/api/goals/${goal.id}/state`, { state: "ended" }, 200);
 	await app.message("main", "after", "next ordinary");
 	const after = app.calls().at(-1)?.context ?? "";

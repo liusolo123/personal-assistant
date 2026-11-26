@@ -1,5 +1,6 @@
 // Exposes independent threads and their queues on a loopback listener.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { selectAttachments } from "./attachment-context.ts";
 import { attachmentName, fileLimit, matchesFormat, mimeTypes } from "./attachment-formats.ts";
 import {
 	isActivity,
@@ -302,7 +303,7 @@ async function route(
 			body.sourceRequestId,
 			body.requestId,
 			includeAttachments,
-			(text) => resolveHistoryRequest(text, id, directory?.list() ?? []),
+			() => ({ kind: "ordinary" }),
 			searchGrant,
 		);
 		if (outcome.kind === "accepted") json(response, 202, outcome.receipt);
@@ -397,15 +398,23 @@ async function route(
 			return;
 		}
 	}
-	const history = resolveHistoryRequest(body.text, id, directory?.list() ?? []);
-	if (history.kind === "clarify") {
-		json(response, 409, { error: history.message });
-		return;
+	let attachmentLookup: ReturnType<typeof resolveHistoryRequest> | undefined;
+	if (directory) {
+		const candidate = resolveHistoryRequest(body.text, id, directory.list());
+		if (candidate.kind === "lookup") {
+			const source = await directory.thread(candidate.request.sourceId);
+			if (
+				source &&
+				selectAttachments(candidate.request.question, source.attachments.inHistory(), "source").kind !== "none"
+			) {
+				attachmentLookup = candidate;
+			}
+		}
 	}
 	const accepted = thread.accept(
 		body.requestId,
 		body.text,
-		history.kind === "lookup" ? history.request : undefined,
+		attachmentLookup?.kind === "lookup" ? attachmentLookup.request : undefined,
 		digest,
 		searchGrant,
 	);

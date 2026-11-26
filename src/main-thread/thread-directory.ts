@@ -321,20 +321,34 @@ export class ThreadDirectory {
 			return this.#memory;
 		};
 		const source = () => (id === "main" ? "主会话" : (this.#row(id)?.title ?? "旁聊"));
-		const history = localHistory(() => {
-			const thread = worker;
-			const input = thread?.activeInput;
-			if (!thread || !input) return;
-			return {
-				requestId: input.requestId,
-				entries: () => {
-					const branch = thread.historyEntries();
-					const compact = branch.findLast((entry) => entry.type === "compaction");
-					const firstKept = compact && branch.findIndex(({ id }) => id === compact.firstKeptEntryId);
-					return firstKept === undefined || firstKept < 0 ? [] : branch.slice(0, firstKept);
+		const history = localHistory(
+			() => {
+				const thread = worker;
+				const input = thread?.activeInput;
+				if (!thread || !input) return;
+				return {
+					requestId: input.requestId,
+					entries: () => {
+						const branch = thread.historyEntries();
+						const compact = branch.findLast((entry) => entry.type === "compaction");
+						const firstKept = compact && branch.findIndex(({ id }) => id === compact.firstKeptEntryId);
+						return firstKept === undefined || firstKept < 0 ? [] : branch.slice(0, firstKept);
+					},
+				};
+			},
+			{
+				currentId: id,
+				list: () => this.list(),
+				read: async (sourceId) => {
+					const found = this.list().find(
+						({ id: candidate, state }) => candidate === sourceId && state !== "proposed",
+					);
+					if (!found) return;
+					const thread = await this.thread(sourceId);
+					return thread && { title: found.title, entries: thread.historyEntries() };
 				},
-			};
-		});
+			},
+		);
 		const priorClose = this.#closingWorkers.get(id);
 		const opening = (priorClose ? priorClose.catch(() => {}) : Promise.resolve())
 			.then(() => {
@@ -441,7 +455,7 @@ export class ThreadDirectory {
 								: undefined;
 						const customTools = [
 							tool,
-							history.tool,
+							...history.tools,
 							memory.tool,
 							...goals.tools,
 							...workspace,

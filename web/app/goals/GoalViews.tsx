@@ -1,14 +1,19 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 import {
-	activityLabels,
+	categoryLabel,
+	formatTrackerRule,
+	formatTrackerSchedule,
+	formatTrackerSummary,
 	formatWeekRange,
 	type Goal,
 	type GoalMaterial,
-	matchesRule,
+	isBuiltinWorkout,
+	matchesTracker,
 	type RunRule,
 	ruleLabels,
 	shiftDay,
 	type Tracker,
+	trendDirectionLabels,
 	type Workout,
 } from "./types.ts";
 
@@ -115,11 +120,18 @@ function WorkoutList({ records, goal, busy, onLinkRecord, onEdit, onDelete }: Wo
 		<ul id="workouts" className="record-list">
 			{records.map((workout) => {
 				const linked = goal?.recordIds.includes(workout.id) ?? false;
-				const label = `${workout.day} ${activityLabels[workout.activity]}`;
+				const cat = categoryLabel(workout.activity);
+				const metricSuffix =
+					workout.value !== null ? ` · ${workout.value}${workout.unit ? ` ${workout.unit}` : ""}` : "";
+				const label = `${workout.day} ${cat}`;
+				const editable = isBuiltinWorkout(workout);
 				return (
 					<li key={workout.id}>
 						<div className="record-copy">
-							<strong>{activityLabels[workout.activity]}</strong>
+							<strong>
+								{cat}
+								{metricSuffix}
+							</strong>
 							<p>{workout.notes || "无备注"}</p>
 						</div>
 						<div className="record-side">
@@ -138,24 +150,28 @@ function WorkoutList({ records, goal, busy, onLinkRecord, onEdit, onDelete }: Wo
 										{linked ? "解除关联" : "关联到目标"}
 									</button>
 								)}
-								<button
-									type="button"
-									className="row-text-action"
-									disabled={busy}
-									aria-label={`编辑训练记录：${label}`}
-									onClick={() => onEdit(workout)}
-								>
-									编辑
-								</button>
-								<button
-									type="button"
-									className="row-text-action danger-action"
-									disabled={busy}
-									aria-label={`删除训练记录：${label}`}
-									onClick={() => onDelete(workout)}
-								>
-									删除
-								</button>
+								{editable && (
+									<>
+										<button
+											type="button"
+											className="row-text-action"
+											disabled={busy}
+											aria-label={`编辑训练记录：${label}`}
+											onClick={() => onEdit(workout)}
+										>
+											编辑
+										</button>
+										<button
+											type="button"
+											className="row-text-action danger-action"
+											disabled={busy}
+											aria-label={`删除训练记录：${label}`}
+											onClick={() => onDelete(workout)}
+										>
+											删除
+										</button>
+									</>
+								)}
 							</div>
 						</div>
 					</li>
@@ -313,8 +329,8 @@ export function GoalDetail({
 							<EntryRow
 								key={tracker.id}
 								title={tracker.name}
-								meta={ruleLabels[tracker.rule]}
-								tail={tracker.count === null ? "暂停期间" : `已记录 ${tracker.count} 次`}
+								meta={formatTrackerRule(tracker)}
+								tail={formatTrackerSummary(tracker)}
 								marker="tracker"
 								accentTail={tracker.count !== null}
 								tailClassName="goal-count"
@@ -496,17 +512,19 @@ export function TrackerDetail({
 	onWeekChange,
 }: TrackerDetailProps) {
 	const [editing, setEditing] = useState(false);
-	const [rule, setRule] = useState<RunRule>(tracker.rule);
-	const records = workouts.filter((workout) => matchesRule(workout, tracker.rule));
+	const [rule, setRule] = useState<RunRule>(tracker.rule ?? "all");
+	const records = workouts.filter((workout) => matchesTracker(workout, tracker));
 	const linkedGoals = goals.filter((goal) => goal.trackerIds.includes(tracker.id));
 	const weekDays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"].map((label, index) => {
 		const day = shiftDay(weekStart, index);
 		return {
 			day,
 			label,
-			active: workouts.some((workout) => workout.day === day && matchesRule(workout, tracker.rule)),
+			active: workouts.some((workout) => workout.day === day && matchesTracker(workout, tracker)),
 		};
 	});
+	const latestPoint = tracker.trend?.latest ?? null;
+	const trendPoints = tracker.trend?.points ?? [];
 
 	return (
 		<div id="tracker-detail" className="detail-view">
@@ -517,22 +535,24 @@ export function TrackerDetail({
 				<div className="detail-heading">
 					<h1 className="detail-title">{tracker.name}</h1>
 					<p className="detail-subtitle">
-						{ruleLabels[tracker.rule]} · {tracker.paused ? "当前已暂停" : "按周一至周日统计"}
+						{formatTrackerRule(tracker)} · {formatTrackerSchedule(tracker)}
 					</p>
 				</div>
 				<div className="detail-actions">
-					<button
-						type="button"
-						className="btn"
-						disabled={busy}
-						aria-label={`修改「${tracker.name}」的统计口径`}
-						onClick={() => {
-							if (editing) setRule(tracker.rule);
-							setEditing((value) => !value);
-						}}
-					>
-						{editing ? "取消修改" : "修改口径"}
-					</button>
+					{tracker.rule !== null && (
+						<button
+							type="button"
+							className="btn"
+							disabled={busy}
+							aria-label={`修改「${tracker.name}」的统计口径`}
+							onClick={() => {
+								if (editing && tracker.rule) setRule(tracker.rule);
+								setEditing((value) => !value);
+							}}
+						>
+							{editing ? "取消修改" : "修改口径"}
+						</button>
+					)}
 					<button
 						type="button"
 						className="btn btn-primary"
@@ -545,7 +565,7 @@ export function TrackerDetail({
 				</div>
 			</header>
 
-			{editing && (
+			{editing && tracker.rule !== null && (
 				<form
 					id="edit-tracker-form"
 					className="detail-edit-form"
@@ -571,7 +591,7 @@ export function TrackerDetail({
 							))}
 						</select>
 					</div>
-					<p className="form-note">保存后将按同一口径重算历史，原始训练记录不变。</p>
+					<p className="form-note">保存后将按同一口径重算历史，原始记录不变。</p>
 					<div className="detail-form-actions">
 						<button type="submit" className="btn btn-primary" disabled={busy}>
 							保存并重算
@@ -583,34 +603,84 @@ export function TrackerDetail({
 			<section className="detail-section tracker-overview" aria-labelledby="tracker-week-heading">
 				<div className="detail-section-header">
 					<div>
-						<h2 id="tracker-week-heading">每周记录</h2>
+						<h2 id="tracker-week-heading">{tracker.metric === "value_trend" ? "近期趋势" : "每周记录"}</h2>
 						<p>
 							{weekStart} 至 {weekEnd} · {timeZone}
 						</p>
 					</div>
 					<WeekControls start={weekStart} currentWeek={currentWeek} busy={busy} onChange={onWeekChange} />
 				</div>
-				<div className="tracker-week-summary">
-					<div className="tracker-total" data-zero={tracker.count === 0 ? "true" : undefined}>
-						<strong>{tracker.count === null ? "—" : tracker.count}</strong>
-						<span className="goal-count">
-							{tracker.count === null ? "暂停期间" : `已记录 ${tracker.count} 次`}
-						</span>
+				{tracker.metric === "value_trend" ? (
+					<div className="tracker-week-summary">
+						<div className="tracker-total" data-zero={latestPoint === null ? "true" : undefined}>
+							<strong>
+								{tracker.count === null
+									? "—"
+									: latestPoint
+										? `${latestPoint.value}${latestPoint.unit ? ` ${latestPoint.unit}` : ""}`
+										: "—"}
+							</strong>
+							<span className="goal-count">
+								{tracker.count === null
+									? "暂停期间"
+									: latestPoint
+										? `最近 ${latestPoint.day} · ${trendDirectionLabels[tracker.trend?.direction ?? "insufficient"]}`
+										: "暂无符合口径的数值记录"}
+							</span>
+						</div>
+						{trendPoints.length > 0 && (
+							<ul className="record-list" aria-label="近期数值记录">
+								{[...trendPoints].reverse().map((point) => (
+									<li key={point.id}>
+										<div className="record-copy">
+											<strong>
+												{point.value}
+												{point.unit ? ` ${point.unit}` : ""}
+											</strong>
+											<p>{point.notes || "无备注"}</p>
+										</div>
+										<div className="record-side">
+											<time dateTime={point.time ? `${point.day}T${point.time}` : point.day}>
+												{point.day} {point.time}
+											</time>
+										</div>
+									</li>
+								))}
+							</ul>
+						)}
 					</div>
-					<ul className="week-days" aria-label="本周每日记录">
-						{weekDays.map(({ day, label, active }) => (
-							<li
-								key={day}
-								className="week-day"
-								data-active={active ? "true" : undefined}
-								aria-label={`${label} ${day}，${active ? "有记录" : "无记录"}`}
-							>
-								<span>{label}</span>
-								<strong>{day.slice(-2)}</strong>
-							</li>
-						))}
-					</ul>
-				</div>
+				) : (
+					<div className="tracker-week-summary">
+						<div
+							className="tracker-total"
+							data-zero={
+								(tracker.metric === "weekly_sum" ? tracker.sum === 0 : tracker.count === 0) ? "true" : undefined
+							}
+						>
+							<strong>
+								{tracker.count === null
+									? "—"
+									: tracker.metric === "weekly_sum"
+										? `${tracker.sum ?? 0}${tracker.unit ? ` ${tracker.unit}` : ""}`
+										: tracker.count}
+							</strong>
+							<span className="goal-count">{formatTrackerSummary(tracker)}</span>
+						</div>
+						<ul className="week-days" aria-label="本周每日记录">
+							{weekDays.map(({ day, label, active }) => (
+								<li
+									key={day}
+									className="week-day"
+									data-active={active ? "true" : undefined}
+									aria-label={`${label} ${day}，${active ? "有记录" : "无记录"}`}
+								>
+									<span>{label}</span>
+									<strong>{day.slice(-2)}</strong>
+								</li>
+							))}
+						</ul>
+					</div>
+				)}
 				{(tracker.pausedDays.length > 0 || tracker.legacyScope === 1) && (
 					<div className="tracker-notes">
 						{tracker.pausedDays.length > 0 && <p>所选周暂停日期：{tracker.pausedDays.join("、")}</p>}

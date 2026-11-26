@@ -1,37 +1,117 @@
-// Stores shared goals, training facts, tracker rules and their confirmation state.
+// Stores shared goals, generalized fact records, tracker rules and their confirmation state.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { deriveRunRule, runRuleCategories, sameCategories } from "./goal-actions.ts";
 import { GoalCalendar, mondayOf, shiftDay } from "./goal-calendar.ts";
 import { prepareGoalSchema } from "./goal-schema.ts";
 
 export const ruleLabels = { all: "所有跑步", outdoor: "只算户外跑", treadmill: "只算跑步机" } as const;
 export type RunRule = keyof typeof ruleLabels;
 export const activityLabels = { run: "跑步", outdoor: "户外跑", treadmill: "跑步机", strength: "力量训练" } as const;
-export type Activity = keyof typeof activityLabels;
+export type BuiltinActivity = keyof typeof activityLabels;
+export type Activity = string;
+export type TrackerMetric = "weekly_count" | "weekly_sum" | "value_trend";
+export type TrendDirection = "increasing" | "decreasing" | "mixed" | "insufficient";
+export type TrendPoint = {
+	id: string;
+	day: string;
+	time: string | null;
+	value: number;
+	unit: string;
+	notes: string;
+};
+export type TrendSummary = {
+	latest: TrendPoint | null;
+	points: TrendPoint[];
+	direction: TrendDirection;
+};
+export type TrackerSpec = {
+	metric: TrackerMetric;
+	categories: string[];
+	unit: string | null;
+};
+
 type Goal = { id: string; title: string; area: string | null; state: "active" | "ended" };
-export type WorkoutFact = { day: string; time: string | null; activity: Activity; notes: string };
-type Workout = WorkoutFact & { id: string; revision: number };
+export type WorkoutFact = {
+	day: string;
+	time: string | null;
+	activity: Activity;
+	value?: number | null;
+	unit?: string | null;
+	notes: string;
+};
+export type Workout = {
+	id: string;
+	day: string;
+	time: string | null;
+	activity: Activity;
+	value: number | null;
+	unit: string | null;
+	notes: string;
+	revision: number;
+};
 type WorkoutMatch = { status: "duplicate" | "ambiguous"; record: Workout };
-type Tracker = { id: string; name: string; metric: "weekly_runs"; rule: RunRule; revision: number; legacyScope: 0 | 1 };
+type TrackerRow = {
+	id: string;
+	name: string;
+	metric: TrackerMetric;
+	rule: RunRule | null;
+	categories: string;
+	unit: string | null;
+	revision: number;
+	legacyScope: 0 | 1;
+};
+export type Tracker = {
+	id: string;
+	name: string;
+	metric: TrackerMetric;
+	rule: RunRule | null;
+	categories: string[];
+	unit: string | null;
+	revision: number;
+	legacyScope: 0 | 1;
+};
 export type GoalReference = { kind: "tracker" | "record"; id: string };
 type Pause = { starts: string; ends: string | null };
-type TrackerChange = { name: string; rule: RunRule; trackerId?: string };
-type Proposal = {
+type TrackerChange = {
+	name: string;
+	metric: TrackerMetric;
+	categories: string[];
+	unit: string | null;
+	trackerId?: string;
+};
+type ProposalRow = {
 	id: string;
 	requestId: string;
 	trackerId: string | null;
 	revision: number | null;
 	name: string;
-	rule: RunRule;
+	metric: TrackerMetric;
+	rule: RunRule | null;
+	categories: string;
+	unit: string | null;
 	legacyScope: 0 | 1;
 	state: "pending" | "accepted" | "declined" | "stale";
 };
+export type Proposal = Omit<ProposalRow, "categories"> & { categories: string[] };
 
-const workoutColumns = "id, day, time, activity, notes, revision";
-const trackerColumns = "id, name, metric, rule, revision, legacy_scope AS legacyScope";
+const workoutColumns = "id, day, time, activity, value, unit, notes, revision";
+const trackerColumns = "id, name, metric, rule, categories, unit, revision, legacy_scope AS legacyScope";
 const proposalColumns =
-	"id, request_id AS requestId, tracker_id AS trackerId, revision, name, rule, state, legacy_scope AS legacyScope";
+	"id, request_id AS requestId, tracker_id AS trackerId, revision, name, metric, rule, categories, unit, state, legacy_scope AS legacyScope";
+
+export function categoryLabel(category: string): string {
+	return Object.hasOwn(activityLabels, category) ? activityLabels[category as BuiltinActivity] : category;
+}
+
+export function trackerRuleLabel(tracker: Pick<Tracker, "metric" | "rule" | "categories" | "unit">): string {
+	if (tracker.rule) return ruleLabels[tracker.rule];
+	const cats = tracker.categories.map(categoryLabel).join(" / ");
+	if (tracker.metric === "weekly_count") return `每周计次（${cats}）`;
+	if (tracker.metric === "weekly_sum") return `每周累计（${cats}${tracker.unit ? ` · ${tracker.unit}` : ""}）`;
+	return `数值趋势（${cats}${tracker.unit ? ` · ${tracker.unit}` : ""}）`;
+}
 
 export class GoalStore {
 	readonly calendar: GoalCalendar;
@@ -94,6 +174,18 @@ export class GoalStore {
 		return this.#db.prepare("SELECT id, title, area, state FROM goals ORDER BY state, rowid").all() as Goal[];
 	}
 
+	categories(): string[] {
+		const set = new Set<string>(Object.keys(activityLabels));
+		const rows = this.#db.prepare("SELECT DISTINCT activity FROM workouts ORDER BY activity").all() as {
+			activity: string;
+		}[];
+		for (const row of rows) set.add(row.activity);
+		for (const tracker of this.trackers()) {
+			for (const cat of tracker.categories) set.add(cat);
+		}
+		return [...set];
+	}
+
 	setGoalState(id: string, state: Goal["state"]): "saved" | "unchanged" | "missing" | "conflict" {
 		const goal = this.goalById(id);
 		if (!goal) return "missing";
@@ -140,31 +232,61 @@ export class GoalStore {
 	}
 
 	record(input: WorkoutFact): { status: "saved"; record: Workout } | WorkoutMatch {
-		const match = this.#matchWorkout(input);
+		const normalized: Workout = {
+			id: randomUUID(),
+			day: input.day,
+			time: input.time,
+			activity: input.activity,
+			value: input.value ?? null,
+			unit: input.unit ?? null,
+			notes: input.notes,
+			revision: 1,
+		};
+		const match = this.#matchWorkout(normalized);
 		if (match) return match;
-		const record = { ...input, id: randomUUID(), revision: 1 };
 		this.#db
-			.prepare("INSERT INTO workouts (id, day, time, activity, notes) VALUES (?, ?, ?, ?, ?)")
-			.run(record.id, record.day, record.time, record.activity, record.notes);
-		return { status: "saved", record };
+			.prepare("INSERT INTO workouts (id, day, time, activity, value, unit, notes) VALUES (?, ?, ?, ?, ?, ?, ?)")
+			.run(
+				normalized.id,
+				normalized.day,
+				normalized.time,
+				normalized.activity,
+				normalized.value,
+				normalized.unit,
+				normalized.notes,
+			);
+		return { status: "saved", record: normalized };
 	}
 
 	correctWorkout(
 		current: Workout,
 		input: WorkoutFact,
 	): { status: "saved" | "unchanged" | "conflict"; record: Workout } | WorkoutMatch {
-		if (current.day === input.day && current.time === input.time && current.activity === input.activity) {
-			if (current.notes === input.notes) return { status: "unchanged", record: current };
+		const value = input.value === undefined ? current.value : input.value;
+		const unit = input.unit === undefined ? current.unit : input.unit;
+		const next: Workout = {
+			id: current.id,
+			day: input.day,
+			time: input.time,
+			activity: input.activity,
+			value,
+			unit,
+			notes: input.notes,
+			revision: current.revision + 1,
+		};
+		if (current.day === next.day && current.time === next.time && current.activity === next.activity) {
+			if (current.notes === next.notes && current.value === next.value && current.unit === next.unit)
+				return { status: "unchanged", record: current };
 		} else {
-			const match = this.#matchWorkout(input, current.id);
+			const match = this.#matchWorkout(next, current.id);
 			if (match) return match;
 		}
 		const update = this.#db
-			.prepare(`UPDATE workouts SET day = ?, time = ?, activity = ?, notes = ?, revision = revision + 1
+			.prepare(`UPDATE workouts SET day = ?, time = ?, activity = ?, value = ?, unit = ?, notes = ?, revision = revision + 1
 			WHERE id = ? AND revision = ?`)
-			.run(input.day, input.time, input.activity, input.notes, current.id, current.revision);
+			.run(next.day, next.time, next.activity, next.value, next.unit, next.notes, current.id, current.revision);
 		return update.changes
-			? { status: "saved", record: { ...input, id: current.id, revision: current.revision + 1 } }
+			? { status: "saved", record: next }
 			: { status: "conflict", record: this.workout(current.id) ?? current };
 	}
 
@@ -182,7 +304,10 @@ export class GoalStore {
 		}
 	}
 
-	#matchWorkout(input: WorkoutFact, excludedId = ""): WorkoutMatch | undefined {
+	#matchWorkout(
+		input: Pick<Workout, "day" | "time" | "activity" | "value" | "unit" | "notes">,
+		excludedId = "",
+	): WorkoutMatch | undefined {
 		const sameDay = this.#db
 			.prepare(`SELECT ${workoutColumns} FROM workouts WHERE day = ? AND id != ? ORDER BY rowid`)
 			.all(input.day, excludedId) as Workout[];
@@ -190,13 +315,19 @@ export class GoalStore {
 		for (const prior of sameDay) {
 			const couldMatch =
 				prior.activity === input.activity ||
-				(prior.activity !== "strength" &&
-					input.activity !== "strength" &&
+				(isRunCategory(prior.activity) &&
+					isRunCategory(input.activity) &&
 					(prior.activity === "run" || input.activity === "run"));
 			if (!couldMatch) continue;
 			if (input.time !== null && input.time === prior.time) return { status: "duplicate", record: prior };
 			if (input.time === null || prior.time === null) {
-				if (input.time === prior.time && input.activity === prior.activity && input.notes === prior.notes)
+				if (
+					input.time === prior.time &&
+					input.activity === prior.activity &&
+					input.value === prior.value &&
+					input.unit === prior.unit &&
+					input.notes === prior.notes
+				)
 					return { status: "duplicate", record: prior };
 				ambiguous ??= prior;
 			}
@@ -205,12 +336,29 @@ export class GoalStore {
 	}
 
 	count(day: string, rule: RunRule, goalId?: string) {
+		return this.statistics(day, "weekly_count", runRuleCategories(rule), null, goalId);
+	}
+
+	statistics(day: string, metric: TrackerMetric, categories: readonly string[], unit: string | null, goalId?: string) {
 		const start = mondayOf(day);
 		const end = shiftDay(start, 6);
+		if (metric === "value_trend") {
+			const rows = this.#matchingWorkouts(categories, unit, undefined, day, false, goalId);
+			const trend = computeTrend(rows);
+			return { start, end, count: rows.length, sum: null as number | null, trend };
+		}
+		const rows = this.workouts(start, end, -1, 0, goalId).filter((row) => categories.includes(row.activity));
+		if (metric === "weekly_sum") {
+			const valued = rows.filter((row) => row.value !== null && (unit === null || row.unit === unit));
+			const sum = roundValue(valued.reduce((acc, row) => acc + (row.value ?? 0), 0));
+			return { start, end, count: valued.length, sum, trend: undefined as TrendSummary | undefined };
+		}
 		return {
 			start,
 			end,
-			count: this.workouts(start, end, -1, 0, goalId).filter(({ activity }) => matches(activity, rule)).length,
+			count: rows.length,
+			sum: null as number | null,
+			trend: undefined as TrendSummary | undefined,
 		};
 	}
 
@@ -218,32 +366,58 @@ export class GoalStore {
 		const tracker = this.tracker(id);
 		if (!tracker) return;
 		const { start, end, through } = this.#week(day);
-		return { start, end, ...this.#trackerWeek(tracker, start, through) };
+		return { start, end, ...this.#trackerView(tracker, start, through) };
 	}
 
 	trackerNamed(name: string): Tracker | undefined {
-		return this.#db.prepare(`SELECT ${trackerColumns} FROM trackers WHERE name_key = ?`).get(key(name)) as
-			| Tracker
+		const row = this.#db.prepare(`SELECT ${trackerColumns} FROM trackers WHERE name_key = ?`).get(key(name)) as
+			| TrackerRow
 			| undefined;
+		return row && parseTracker(row);
 	}
 
 	tracker(id: string): Tracker | undefined {
-		return this.#db.prepare(`SELECT ${trackerColumns} FROM trackers WHERE id = ?`).get(id) as Tracker | undefined;
+		const row = this.#db.prepare(`SELECT ${trackerColumns} FROM trackers WHERE id = ?`).get(id) as
+			| TrackerRow
+			| undefined;
+		return row && parseTracker(row);
 	}
 
-	addTracker(name: string, rule: RunRule, scope: "all_records" | "legacy" = "all_records"): "saved" | "exists" {
+	addTracker(
+		name: string,
+		spec: RunRule | TrackerSpec,
+		scope: "all_records" | "legacy" = "all_records",
+	): "saved" | "exists" {
+		const resolved: TrackerSpec =
+			typeof spec === "string" ? { metric: "weekly_count", categories: runRuleCategories(spec), unit: null } : spec;
+		const rule = deriveRunRule(resolved.metric, resolved.categories, resolved.unit);
 		const result = this.#db
-			.prepare(`INSERT INTO trackers (id, name, name_key, rule, legacy_scope)
-			VALUES (?, ?, ?, ?, ?) ON CONFLICT (name_key) DO NOTHING`)
-			.run(randomUUID(), name, key(name), rule, scope === "legacy" ? 1 : 0);
+			.prepare(`INSERT INTO trackers (id, name, name_key, metric, rule, categories, unit, legacy_scope)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name_key) DO NOTHING`)
+			.run(
+				randomUUID(),
+				name,
+				key(name),
+				resolved.metric,
+				rule,
+				JSON.stringify(resolved.categories),
+				resolved.unit,
+				scope === "legacy" ? 1 : 0,
+			);
 		return result.changes ? "saved" : "exists";
 	}
 
-	editTracker(id: string, rule: RunRule, revision: number): boolean {
+	editTracker(id: string, spec: RunRule | Pick<TrackerSpec, "categories" | "unit">, revision: number): boolean {
 		const current = this.tracker(id);
 		if (!current || current.revision !== revision) return false;
-		if (current.rule !== rule)
-			this.#db.prepare("UPDATE trackers SET rule = ?, revision = revision + 1 WHERE id = ?").run(rule, id);
+		const categories = typeof spec === "string" ? runRuleCategories(spec) : spec.categories;
+		const unit = typeof spec === "string" ? null : spec.unit;
+		const rule = deriveRunRule(current.metric, categories, unit);
+		if (!sameCategories(current.categories, categories) || current.unit !== unit || current.rule !== rule) {
+			this.#db
+				.prepare("UPDATE trackers SET rule = ?, categories = ?, unit = ?, revision = revision + 1 WHERE id = ?")
+				.run(rule, JSON.stringify(categories), unit, id);
+		}
 		return true;
 	}
 
@@ -281,11 +455,20 @@ export class GoalStore {
 
 	propose(threadId: string, requestId: string, change: TrackerChange): boolean {
 		const target = change.trackerId === undefined ? undefined : this.tracker(change.trackerId);
-		if (change.trackerId !== undefined ? !target || target.rule === change.rule : this.trackerNamed(change.name))
+		if (
+			change.trackerId !== undefined
+				? !target ||
+					(sameCategories(target.categories, change.categories) &&
+						target.unit === change.unit &&
+						target.metric === change.metric)
+				: this.trackerNamed(change.name)
+		)
 			return false;
+		const metric = target?.metric ?? change.metric;
+		const rule = deriveRunRule(metric, change.categories, change.unit);
 		const result = this.#db
-			.prepare(`INSERT INTO tracker_proposals (id, thread_id, request_id, tracker_id, revision, name, rule)
-			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, request_id) DO NOTHING`)
+			.prepare(`INSERT INTO tracker_proposals (id, thread_id, request_id, tracker_id, revision, name, metric, rule, categories, unit)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, request_id) DO NOTHING`)
 			.run(
 				randomUUID(),
 				threadId,
@@ -293,7 +476,10 @@ export class GoalStore {
 				target?.id ?? null,
 				target?.revision ?? null,
 				target?.name ?? change.name,
-				change.rule,
+				metric,
+				rule,
+				JSON.stringify(change.categories),
+				change.unit,
 			);
 		return !!result.changes;
 	}
@@ -301,38 +487,53 @@ export class GoalStore {
 	proposals(threadId: string) {
 		const rows = this.#db
 			.prepare(`SELECT ${proposalColumns} FROM tracker_proposals WHERE thread_id = ?`)
-			.all(threadId) as Proposal[];
-		return rows.map(({ id, requestId, trackerId, name, rule, state, legacyScope }) => ({
-			id,
-			requestId,
-			trackerId,
-			name,
-			rule,
-			state,
-			legacyScope,
-		}));
+			.all(threadId) as ProposalRow[];
+		return rows.map((row) => {
+			const parsed = parseProposal(row);
+			return {
+				id: parsed.id,
+				requestId: parsed.requestId,
+				trackerId: parsed.trackerId,
+				name: parsed.name,
+				metric: parsed.metric,
+				rule: parsed.rule,
+				categories: parsed.categories,
+				unit: parsed.unit,
+				state: parsed.state,
+				legacyScope: parsed.legacyScope,
+			};
+		});
 	}
 
 	proposalForRequest(threadId: string, requestId: string): Proposal | undefined {
-		return this.#db
+		const row = this.#db
 			.prepare(`SELECT ${proposalColumns} FROM tracker_proposals WHERE thread_id = ? AND request_id = ?`)
-			.get(threadId, requestId) as Proposal | undefined;
+			.get(threadId, requestId) as ProposalRow | undefined;
+		return row && parseProposal(row);
 	}
 
 	decide(id: string, decision: "accept" | "decline"): Proposal["state"] | "missing" {
-		const proposal = this.#db.prepare(`SELECT ${proposalColumns} FROM tracker_proposals WHERE id = ?`).get(id) as
-			| Proposal
+		const row = this.#db.prepare(`SELECT ${proposalColumns} FROM tracker_proposals WHERE id = ?`).get(id) as
+			| ProposalRow
 			| undefined;
-		if (!proposal) return "missing";
+		if (!row) return "missing";
+		const proposal = parseProposal(row);
 		if (proposal.state !== "pending") return proposal.state;
 		this.#db.exec("BEGIN");
 		try {
 			const applied =
 				decision === "accept" &&
 				(proposal.trackerId && proposal.revision !== null
-					? this.editTracker(proposal.trackerId, proposal.rule, proposal.revision)
-					: this.addTracker(proposal.name, proposal.rule, proposal.legacyScope ? "legacy" : "all_records") ===
-						"saved");
+					? this.editTracker(
+							proposal.trackerId,
+							{ categories: proposal.categories, unit: proposal.unit },
+							proposal.revision,
+						)
+					: this.addTracker(
+							proposal.name,
+							{ metric: proposal.metric, categories: proposal.categories, unit: proposal.unit },
+							proposal.legacyScope ? "legacy" : "all_records",
+						) === "saved");
 			const state = decision === "decline" ? "declined" : applied ? "accepted" : "stale";
 			this.#db.prepare("UPDATE tracker_proposals SET state = ? WHERE id = ?").run(state, id);
 			this.#db.exec("COMMIT");
@@ -356,7 +557,7 @@ export class GoalStore {
 				trackerIds: this.trackers(goal.id).map(({ id }) => id),
 				recordIds: this.workouts(start, through, -1, 0, goal.id).map(({ id }) => id),
 			})),
-			trackers: this.trackers().map((tracker) => this.#trackerWeek(tracker, start, through)),
+			trackers: this.trackers().map((tracker) => this.#trackerView(tracker, start, through)),
 			workouts: this.workouts(start, through),
 		};
 	}
@@ -369,14 +570,15 @@ export class GoalStore {
 	}
 
 	trackers(goalId?: string): Tracker[] {
-		return (
+		const rows = (
 			goalId === undefined
 				? this.#db.prepare(`SELECT ${trackerColumns} FROM trackers ORDER BY rowid`).all()
 				: this.#db
 						.prepare(`SELECT ${trackerColumns} FROM trackers WHERE id IN
 				(SELECT tracker_id FROM goal_trackers WHERE goal_id = ?) ORDER BY rowid`)
 						.all(goalId)
-		) as Tracker[];
+		) as TrackerRow[];
+		return rows.map(parseTracker);
 	}
 
 	workouts(start: string, end: string, limit = -1, offset = 0, goalId?: string): Workout[] {
@@ -387,7 +589,38 @@ export class GoalStore {
 			.all(start, end, ...(goalId === undefined ? [] : [goalId]), limit, offset) as Workout[];
 	}
 
-	#trackerWeek(tracker: Tracker, start: string, through: string) {
+	#matchingWorkouts(
+		categories: readonly string[],
+		unit: string | null,
+		start: string | undefined,
+		through: string,
+		legacyScope: boolean,
+		goalId?: string,
+	): Workout[] {
+		const clauses = ["day <= ?"];
+		const params: (string | number)[] = [through];
+		if (start !== undefined) {
+			clauses.push("day >= ?");
+			params.push(start);
+		}
+		if (legacyScope) {
+			clauses.push("legacy_excluded = 0");
+		}
+		if (goalId !== undefined) {
+			clauses.push("id IN (SELECT workout_id FROM goal_workouts WHERE goal_id = ?)");
+			params.push(goalId);
+		}
+		const rows = this.#db
+			.prepare(
+				`SELECT ${workoutColumns} FROM workouts WHERE ${clauses.join(" AND ")} ORDER BY day ASC, time ASC, rowid ASC`,
+			)
+			.all(...params) as Workout[];
+		return rows.filter(
+			(row) => categories.includes(row.activity) && row.value !== null && (unit === null || row.unit === unit),
+		);
+	}
+
+	#trackerView(tracker: Tracker, start: string, through: string) {
 		const pauses = this.#db
 			.prepare("SELECT starts, ends FROM tracker_pauses WHERE tracker_id = ? ORDER BY starts")
 			.all(tracker.id) as Pause[];
@@ -395,19 +628,97 @@ export class GoalStore {
 		const days = [];
 		for (let day = start; day <= through; day = shiftDay(day, 1)) days.push(day);
 		const pausedDays = days.filter(paused);
-		const workouts = this.#db
-			.prepare("SELECT day, activity FROM workouts WHERE day BETWEEN ? AND ? AND legacy_excluded <= ?")
-			.all(start, through, 1 - tracker.legacyScope) as Pick<Workout, "day" | "activity">[];
-		const count =
-			pausedDays.length === days.length
-				? null
-				: workouts.filter(({ day, activity }) => !paused(day) && matches(activity, tracker.rule)).length;
-		return { ...tracker, paused: pauses.some(({ ends }) => ends === null), pausedDays, count };
+		const allPaused = pausedDays.length === days.length;
+		const openPaused = pauses.some(({ ends }) => ends === null);
+
+		if (tracker.metric === "value_trend") {
+			const matched = this.#matchingWorkouts(
+				tracker.categories,
+				tracker.unit,
+				undefined,
+				through,
+				tracker.legacyScope === 1,
+			).filter(({ day }) => !paused(day));
+			const trend = computeTrend(matched);
+			return {
+				...tracker,
+				paused: openPaused,
+				pausedDays,
+				count: allPaused ? null : matched.length,
+				sum: null as number | null,
+				trend,
+			};
+		}
+
+		const rows = this.#db
+			.prepare(`SELECT ${workoutColumns} FROM workouts WHERE day BETWEEN ? AND ? AND legacy_excluded <= ?`)
+			.all(start, through, 1 - tracker.legacyScope) as Workout[];
+		const eligible = rows.filter(({ day, activity }) => !paused(day) && tracker.categories.includes(activity));
+
+		if (tracker.metric === "weekly_sum") {
+			const valued = eligible.filter(
+				({ value, unit }) => value !== null && (tracker.unit === null || unit === tracker.unit),
+			);
+			const sum = allPaused ? null : roundValue(valued.reduce((acc, row) => acc + (row.value ?? 0), 0));
+			return {
+				...tracker,
+				paused: openPaused,
+				pausedDays,
+				count: allPaused ? null : valued.length,
+				sum,
+				trend: undefined as TrendSummary | undefined,
+			};
+		}
+
+		const count = allPaused ? null : eligible.length;
+		return {
+			...tracker,
+			paused: openPaused,
+			pausedDays,
+			count,
+			sum: null as number | null,
+			trend: undefined as TrendSummary | undefined,
+		};
 	}
 }
 
-function matches(activity: Activity, rule: RunRule): boolean {
-	return rule === "all" ? activity !== "strength" : activity === rule;
+function isRunCategory(category: string): boolean {
+	return category === "run" || category === "outdoor" || category === "treadmill";
+}
+
+function parseCategories(raw: string): string[] {
+	const parsed = JSON.parse(raw);
+	return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+}
+
+function parseTracker(row: TrackerRow): Tracker {
+	return { ...row, categories: parseCategories(row.categories) };
+}
+
+function parseProposal(row: ProposalRow): Proposal {
+	return { ...row, categories: parseCategories(row.categories) };
+}
+
+function roundValue(value: number): number {
+	return Math.round(value * 10_000) / 10_000;
+}
+
+function computeTrend(rows: Workout[]): TrendSummary {
+	const points: TrendPoint[] = rows.slice(-10).map(({ id, day, time, value, unit, notes }) => ({
+		id,
+		day,
+		time,
+		value: value as number,
+		unit: unit ?? "",
+		notes,
+	}));
+	const latest = points.length ? points[points.length - 1] : null;
+	if (points.length < 3) {
+		return { latest, points, direction: "insufficient" };
+	}
+	const [a, b, c] = points.slice(-3).map(({ value }) => value);
+	const direction: TrendDirection = a < b && b < c ? "increasing" : a > b && b > c ? "decreasing" : "mixed";
+	return { latest, points, direction };
 }
 
 function key(value: string): string {

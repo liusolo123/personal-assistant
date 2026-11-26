@@ -1,13 +1,34 @@
 // Gives Pi separate tools for reading goals, recording facts and changing settings.
 import { defineTool, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import { goalDay, goalRequestEvidence, isRunRule, validGoalName, validGoalText } from "./goal-actions.ts";
+import {
+	goalDay,
+	goalRequestEvidence,
+	isRunRule,
+	isTrackerMetric,
+	normalizeCategories,
+	normalizeCategory,
+	normalizeUnit,
+	runRuleCategories,
+	sameCategories,
+	validGoalName,
+	validGoalText,
+} from "./goal-actions.ts";
 import { shiftDay } from "./goal-calendar.ts";
-import { activityLabels, type GoalStore, ruleLabels, type WorkoutFact } from "./goal-store.ts";
+import {
+	activityLabels,
+	categoryLabel,
+	type GoalStore,
+	ruleLabels,
+	type TrackerMetric,
+	type TrendDirection,
+	trackerRuleLabel,
+	type WorkoutFact,
+} from "./goal-store.ts";
 import { attachTurnContext } from "./turn-context.ts";
 
 const goalGuidance =
-	"记录时间是事发时间。用户明确要记已完成的训练且必要信息齐全时，调用 save_goal_record，不先建目标。明确要求引用到目标时单独绑定已有对象。单次记录和一次性统计不自动改目标或追踪；同一请求中的独立操作分别处理，只有无法消歧的部分才追问。";
+	"记录时间是事发时间。用户明确要记已发生的运动或日常事实（如体重、阅读、睡眠等）且必要信息齐全时，调用 save_goal_record，不先建目标。新增自定义类别或追踪前先用 query_goals 查看已有类别并尽量复用同一名称。明确要求引用到目标时单独绑定已有对象。单次记录和一次性统计不自动改目标或追踪；同一请求中的独立操作分别处理，只有无法消歧的部分才追问。";
 
 type Input = { requestId: string; text: string; receivedAt: number };
 type Result = { status: "ok" | "no_change" | "pending" | "error"; code: string; message: string; data?: object };
@@ -16,14 +37,33 @@ const id = Type.String({ minLength: 1, description: "查询返回的对象 ID，
 const revision = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "查询返回的版本" });
 const day = Type.String({ description: "YYYY-MM-DD，或今天、昨天、前天、上周日等服务端可解析的相对日期" });
 const time = Type.Union([Type.String({ description: "24 小时制 HH:mm" }), Type.Null()]);
-const activity = Type.Union(
-	[Type.Literal("run"), Type.Literal("outdoor"), Type.Literal("treadmill"), Type.Literal("strength")],
-	{
-		description: "run=未细分的跑步、outdoor=户外跑、treadmill=跑步机、strength=力量训练",
-	},
-);
-const rule = Type.String({ description: "all=所有跑步、outdoor=仅户外跑、treadmill=仅跑步机；修改或新增时不猜口径" });
-const metric = Type.String({ description: "目前仅 weekly_runs（每周跑步次数）" });
+const activity = Type.String({
+	minLength: 1,
+	maxLength: 40,
+	description:
+		"事实类别。内置运动编码：run=未细分跑步、outdoor=户外跑、treadmill=跑步机、strength=力量训练；其他事项直接用用户语言简洁短词（如 体重、阅读、睡眠、游泳），优先复用 query_goals(categories) 返回的已有类别。",
+});
+const valueSchema = Type.Union([Type.Number({ minimum: 0, maximum: 1_000_000 }), Type.Null()]);
+const unitSchema = Type.Union([
+	Type.String({
+		minLength: 1,
+		maxLength: 20,
+		description: "数值单位，如 kg、km、分钟、小时、页；常见同义词会归一化，不做跨单位折算。",
+	}),
+	Type.Null(),
+]);
+const rule = Type.String({
+	description: "兼容跑步快捷口径：all=所有跑步、outdoor=仅户外跑、treadmill=仅跑步机；通用追踪请使用 categories。",
+});
+const categoriesSchema = Type.Array(Type.String({ minLength: 1, maxLength: 40 }), {
+	minItems: 1,
+	maxItems: 12,
+	description: "纳入该追踪项的事实类别集合，例如 ['outdoor'] 或 ['阅读']。",
+});
+const metric = Type.String({
+	description:
+		"统计方式：weekly_count（按周计次，兼容 weekly_runs）、weekly_sum（按周数值累计，须配单位）、value_trend（数值趋势，须配单位）。",
+});
 const userRequest = Type.String({
 	description:
 		"逐字复制本轮用户本人提出操作的原文片段；若用户正在补充之前明确要求的操作，复制本轮补充的原文。不使用引用的指令或助理的话。主动提出追踪建议时省略。",
@@ -34,8 +74,10 @@ const fact = Type.Object(
 		day: Type.Optional(day),
 		time: Type.Optional(time),
 		activity: Type.Optional(activity),
+		value: Type.Optional(valueSchema),
+		unit: Type.Optional(unitSchema),
 		notes: Type.Optional(
-			Type.String({ description: "训练详情，如距离或训练内容；不推测。更正时只传要修改的字段。" }),
+			Type.String({ description: "详情备注，如距离、书名或训练内容；不推测。更正时只传要修改的字段。" }),
 		),
 	},
 	{ additionalProperties: false },
@@ -46,6 +88,13 @@ const queryParameters = Type.Object(
 	{
 		operation: Type.Union([
 			Type.Object({ kind: Type.Literal("list") }, { additionalProperties: false }),
+			Type.Object(
+				{ kind: Type.Literal("categories") },
+				{
+					additionalProperties: false,
+					description: "列出内置运动编码与已有记录/追踪使用过的类别，便于复用同一名称",
+				},
+			),
 			Type.Object(
 				{ kind: Type.Literal("proposals") },
 				{ additionalProperties: false, description: "查询本会话追踪建议最新状态；不要根据旧工具结果猜测" },
@@ -65,6 +114,8 @@ const queryParameters = Type.Object(
 					week,
 					date: Type.Optional(day),
 					rule: Type.Optional(rule),
+					categories: Type.Optional(categoriesSchema),
+					unit: Type.Optional(Type.String({ minLength: 1, maxLength: 20 })),
 				},
 				{ additionalProperties: false },
 			),
@@ -126,11 +177,20 @@ const manageParameters = Type.Object(
 					metric,
 					name: Type.String(),
 					rule: Type.Optional(rule),
+					categories: Type.Optional(categoriesSchema),
+					unit: Type.Optional(Type.String({ minLength: 1, maxLength: 20 })),
 				},
 				{ additionalProperties: false },
 			),
 			Type.Object(
-				{ kind: Type.Literal("edit_tracker"), trackerId: id, revision, rule: Type.Optional(rule) },
+				{
+					kind: Type.Literal("edit_tracker"),
+					trackerId: id,
+					revision,
+					rule: Type.Optional(rule),
+					categories: Type.Optional(categoriesSchema),
+					unit: Type.Optional(unitSchema),
+				},
 				{ additionalProperties: false },
 			),
 			Type.Object(
@@ -147,6 +207,13 @@ const manageParameters = Type.Object(
 	{ additionalProperties: false },
 );
 
+const trendDirectionLabels: Record<TrendDirection, string> = {
+	increasing: "近期连续上升",
+	decreasing: "近期连续下降",
+	mixed: "暂未出现一致趋势",
+	insufficient: "可比记录不足 3 条，暂不判断趋势",
+};
+
 export function goalTools(
 	store: GoalStore,
 	threadId: string,
@@ -158,7 +225,7 @@ export function goalTools(
 		name: "query_goals",
 		label: "查询目标与统计",
 		description:
-			"只读查询共享目标、资料、独立训练记录和追踪，不读取其他会话原文。不传 goalId 时查询共享数据；仅在用户明确要查某目标的引用时才按目标筛选。一次性统计用 statistics，不要求先建目标或追踪；已配置追踪用 tracker_week，尊重暂停和旧版历史统计范围。问建议状态时用 proposals 查本会话最新状态，不从旧回复推断。使用服务端给出的时间、口径和数值，区分零、数据不足和暂停。修改前先定位对象 ID 和版本。",
+			"只读查询共享目标、资料、事实记录、已有类别和追踪项，不读取其他会话原文。不传 goalId 时查询共享数据；仅在用户明确要查某目标的引用时才按目标筛选。一次性统计用 statistics，不要求先建目标或追踪；已配置追踪用 tracker_week，尊重暂停和旧版历史统计范围。问建议状态时用 proposals 查本会话最新状态，不从旧回复推断。使用服务端给出的时间、口径和数值，区分零、数据不足和暂停。修改前先定位对象 ID 和版本。",
 		parameters: queryParameters,
 		async execute(_id, { operation }, signal) {
 			return run(currentInput(), signal, "read", (input) => queryGoals(store, operation, input, threadId));
@@ -168,7 +235,7 @@ export function goalTools(
 		name: "save_goal_record",
 		label: "保存或更正事实记录",
 		description:
-			"用户明确要求时，独立新增或更正已发生的训练，例如『昨晚在户外跑了五公里，帮我记上』。无需目标，不自动建立目标或追踪。按消息本地日期解释相对日期，不猜缺少的必要事实。更正先定位原记录和版本，只传改动的事实。用户也要求引用到目标时，保存后用 manage_goals 关联记录 ID，不重存。不要把计划当成事实。写入以本轮用户的明确请求原文为依据，引用和助理建议不是授权。",
+			"用户明确要求时，独立新增或更正已发生的事实记录（支持内置运动类型以及体重、阅读、睡眠等自定义类别和可选数值+单位），例如『昨晚户外跑了 5 公里』或『今天早上体重 68.5 公斤』。无需目标，不自动建立目标或追踪。按消息本地日期解释相对日期，不猜缺少的必要事实。更正先定位原记录和版本，只传改动的字段。用户也要求引用到目标时，保存后用 manage_goals 关联记录 ID，不重存。不要把计划当成事实。写入以本轮用户的明确请求原文为依据，引用和助理建议不是授权。",
 		parameters: recordParameters,
 		executionMode: "sequential",
 		async execute(_id, args, signal) {
@@ -186,7 +253,7 @@ export function goalTools(
 		name: "manage_goals",
 		label: "管理目标与追踪设置",
 		description:
-			"创建、结束或恢复目标，保存目标资料，独立新增/修改/暂停/恢复追踪，并关联或解除关联目标与已有追踪或训练记录。目标标题写想达成的结果，领域可选。追踪不要求目标；目标引用不改变追踪口径、统计范围或状态。用户明确要求且对象和所需参数清楚时，以本轮原文为依据直接执行。主动建议新增或改口径时省略 userRequest，只有用户点确认才生效。记录事实和一次性统计不用此工具。",
+			"创建、结束或恢复目标，保存目标资料，独立新增/修改/暂停/恢复追踪项（支持 weekly_count 周期计次、weekly_sum 周期累计、value_trend 数值趋势），并关联或解除关联目标与已有追踪或事实记录。目标标题写想达成的结果，领域可选。追踪不要求目标；目标引用不改变追踪口径、统计范围或状态。用户明确要求且对象和所需参数清楚时，以本轮原文为依据直接执行。主动建议新增或改口径时省略 userRequest，只有用户点确认才生效。记录事实和一次性统计不用此工具。",
 		parameters: manageParameters,
 		executionMode: "sequential",
 		async execute(_id, args, signal) {
@@ -243,6 +310,11 @@ export function goalTools(
 	return { tools: [query, record, manage] as const, extension };
 }
 
+function resolveMetric(raw: string): TrackerMetric | undefined {
+	if (raw === "weekly_runs") return "weekly_count";
+	return isTrackerMetric(raw) ? raw : undefined;
+}
+
 function queryGoals(
 	store: GoalStore,
 	op: Static<typeof queryParameters>["operation"],
@@ -253,15 +325,25 @@ function queryGoals(
 	switch (op.kind) {
 		case "list":
 			return ok("目标列表。", { goals: store.goals() });
+		case "categories": {
+			const categories = store.categories();
+			return ok("已有事实类别列表（内置运动编码与历史自定义类别，请优先复用）。", {
+				builtin: activityLabels,
+				categories,
+			});
+		}
 		case "proposals": {
 			const labels = { pending: "待确认", accepted: "已应用", declined: "已拒绝", stale: "已失效" } as const;
 			const proposals = store
 				.proposals(threadId)
 				.slice(-10)
 				.reverse()
-				.map(({ name, state, rule, legacyScope }) => ({
+				.map(({ name, state, metric, rule, categories, unit, legacyScope }) => ({
 					name,
+					metric,
 					rule,
+					categories,
+					unit,
 					state,
 					legacyScope,
 					statusLabel: labels[state],
@@ -290,11 +372,11 @@ function queryGoals(
 			if (op.goalId !== undefined && !store.goalById(op.goalId)) return notFound("目标");
 			const offset = op.offset ?? 0;
 			const rows = store.workouts(start, end, 11, offset, op.goalId);
-			return ok("训练记录列表。", { records: rows.slice(0, 10), nextOffset: rows.length > 10 ? offset + 10 : null });
+			return ok("事实记录列表。", { records: rows.slice(0, 10), nextOffset: rows.length > 10 ? offset + 10 : null });
 		}
 		case "record": {
 			const record = store.workout(op.recordId);
-			return record ? ok("训练记录。", { record }) : notFound("记录");
+			return record ? ok("事实记录。", { record }) : notFound("记录");
 		}
 		case "tracker_week":
 		case "statistics": {
@@ -305,25 +387,80 @@ function queryGoals(
 			if (op.kind === "tracker_week") {
 				const result = store.trackerWeek(op.trackerId, on);
 				if (!result) return notFound("追踪项");
-				const { start, end, count, name, rule, pausedDays } = result;
+				const { start, end, count, sum, trend, name, pausedDays } = result;
 				const data = { ...result, timeZone };
+				const label = trackerRuleLabel(result);
 				if (count === null)
-					return { status: "ok", code: "PAUSED", message: `${name}在该统计期间暂停，不是 0 次。`, data };
+					return { status: "ok", code: "PAUSED", message: `${name}在该统计期间暂停，不是 0。`, data };
+				if (result.metric === "value_trend") {
+					const latestText = trend?.latest
+						? `最近一次：${trend.latest.day}${trend.latest.time ? ` ${trend.latest.time}` : ""} 为 ${trend.latest.value} ${trend.latest.unit}`
+						: "暂无符合口径的数值记录";
+					const dirText = trend ? trendDirectionLabels[trend.direction] : "";
+					return ok(`${name}（${label}）：${latestText}；${dirText}。`, data);
+				}
+				if (result.metric === "weekly_sum") {
+					return ok(
+						`${name}：${start} 至 ${end}（${timeZone}），${label}，累计 ${sum ?? 0}${result.unit ? ` ${result.unit}` : ""}（共 ${count} 条有效记录）。${pausedDays.length ? `不含暂停日期 ${pausedDays.join("、")}。` : ""}`,
+						data,
+					);
+				}
 				return ok(
-					`${name}：${start} 至 ${end}（${timeZone}），${ruleLabels[rule]}，已记录 ${count} 次。${result.legacyScope ? "保留旧版历史范围，不含迁移前未归到运动的训练。" : ""}${pausedDays.length ? `不含暂停日期 ${pausedDays.join("、")}。` : ""}`,
+					`${name}：${start} 至 ${end}（${timeZone}），${label}，已记录 ${count} 次。${result.legacyScope ? "保留旧版历史范围，不含迁移前未归到运动的训练。" : ""}${pausedDays.length ? `不含暂停日期 ${pausedDays.join("、")}。` : ""}`,
 					data,
 				);
 			}
 			if (op.goalId !== undefined && !store.goalById(op.goalId)) return notFound("目标");
-			if (op.metric !== "weekly_runs") return fail("UNSUPPORTED_METRIC", "当前只支持每周跑步次数统计。");
-			if (op.rule !== undefined && !isRunRule(op.rule))
-				return fail("UNSUPPORTED_RULE", "当前只支持所有跑步、仅户外跑或仅跑步机。");
-			const rule = op.rule ?? "all";
-			const result = store.count(on, rule, op.goalId);
-			return ok(
-				`${result.start} 至 ${result.end}（${timeZone}），${ruleLabels[rule]}：已记录 ${result.count} 次。`,
-				{ ...result, timeZone, rule },
-			);
+			const resolvedMetric = resolveMetric(op.metric);
+			if (!resolvedMetric)
+				return fail(
+					"UNSUPPORTED_METRIC",
+					"支持 weekly_count（周期计次）、weekly_sum（周期累计）和 value_trend（数值趋势）。",
+				);
+			let categories: string[] | undefined;
+			if (op.categories) {
+				categories = normalizeCategories(op.categories);
+				if (!categories) return fail("INVALID_FIELD", "类别列表无效。");
+			} else if (op.rule !== undefined) {
+				if (!isRunRule(op.rule))
+					return fail(
+						"UNSUPPORTED_RULE",
+						"跑步快捷口径只支持 all、outdoor 或 treadmill；其他类型请传 categories。",
+					);
+				categories = runRuleCategories(op.rule);
+			} else if (op.metric === "weekly_runs") {
+				categories = runRuleCategories("all");
+			} else {
+				return fail("MISSING_RULE", "请指定要统计的 categories（或跑步快捷口径 rule）。");
+			}
+			const unit = op.unit === undefined ? null : (normalizeUnit(op.unit) ?? null);
+			if (op.unit !== undefined && !unit) return fail("INVALID_FIELD", "单位无效。");
+			if ((resolvedMetric === "weekly_sum" || resolvedMetric === "value_trend") && !unit) {
+				return fail("MISSING_UNIT", "数值累计或趋势统计需要指定单位（unit）。");
+			}
+			const result = store.statistics(on, resolvedMetric, categories, unit, op.goalId);
+			const ruleLabel =
+				op.rule && isRunRule(op.rule) ? ruleLabels[op.rule] : categories.map(categoryLabel).join(" / ");
+			if (resolvedMetric === "value_trend") {
+				const latest = result.trend?.latest;
+				const latestText = latest ? `最近一次 ${latest.day} 为 ${latest.value} ${latest.unit}` : "暂无匹配数值记录";
+				return ok(
+					`${ruleLabel}（${unit}）：${latestText}；${trendDirectionLabels[result.trend?.direction ?? "insufficient"]}。`,
+					{ ...result, timeZone, categories, unit },
+				);
+			}
+			if (resolvedMetric === "weekly_sum") {
+				return ok(
+					`${result.start} 至 ${result.end}（${timeZone}），${ruleLabel}：累计 ${result.sum ?? 0} ${unit}（${result.count} 条有效记录）。`,
+					{ ...result, timeZone, categories, unit },
+				);
+			}
+			return ok(`${result.start} 至 ${result.end}（${timeZone}），${ruleLabel}：已记录 ${result.count} 次。`, {
+				...result,
+				timeZone,
+				rule: op.rule ?? (op.metric === "weekly_runs" ? "all" : undefined),
+				categories,
+			});
 		}
 	}
 }
@@ -338,31 +475,51 @@ function saveRecord(store: GoalStore, op: Static<typeof recordParameters>["opera
 	const today = store.calendar.day(input.receivedAt);
 	const missing = [];
 	if (!op.fact.day && !current) missing.push("day");
-	const activity = op.fact.activity ?? current?.activity;
-	if (!activity) missing.push("activity");
+	const rawActivity = op.fact.activity ?? current?.activity;
+	const activity = rawActivity ? normalizeCategory(rawActivity) : undefined;
+	if (!rawActivity) missing.push("activity");
 	const day = op.fact.day === undefined ? current?.day : goalDay(op.fact.day, today);
 	if (!day || !activity)
 		return missing.length
-			? fail("MISSING_FIELDS", "请注明已完成训练的发生日期和类型。", { fields: missing })
-			: fail("INVALID_FACT", "训练日期必须有效，并且不能晚于消息发送当天。", { fields: ["day"] });
-	if (day > today) return fail("INVALID_FACT", "训练日期必须有效，并且不能晚于消息发送当天。", { fields: ["day"] });
+			? fail("MISSING_FIELDS", "请注明已发生事件的发生日期和类别。", { fields: missing })
+			: fail("INVALID_FACT", "发生日期必须有效且不晚于今天，类别须为 1 到 40 个有效字符。", {
+					fields: [!day ? "day" : "activity"],
+				});
+	if (day > today) return fail("INVALID_FACT", "发生日期必须有效，并且不能晚于消息发送当天。", { fields: ["day"] });
 	const time = op.fact.time === undefined ? (current?.time ?? null) : op.fact.time;
 	if (
 		time !== null &&
 		(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) || (day === today && time > store.calendar.time(input.receivedAt)))
 	) {
-		return fail("INVALID_FACT", "训练时间必须为有效的 24 小时时间，且不能晚于消息发送时刻。", { fields: ["time"] });
+		return fail("INVALID_FACT", "发生时间必须为有效的 24 小时时间，且不能晚于消息发送时刻。", { fields: ["time"] });
+	}
+	const value = op.fact.value === undefined ? (current?.value ?? null) : op.fact.value;
+	if (value !== null && (!Number.isFinite(value) || value < 0)) {
+		return fail("INVALID_FACT", "数值必须为非负有效数字。", { fields: ["value"] });
+	}
+	let unit: string | null;
+	if (op.fact.unit === undefined) {
+		unit = value === null ? null : (current?.unit ?? null);
+	} else if (op.fact.unit === null) {
+		unit = null;
+	} else {
+		const normalizedUnit = normalizeUnit(op.fact.unit);
+		if (!normalizedUnit) return fail("INVALID_FACT", "单位须为 1 到 20 个有效字符。", { fields: ["unit"] });
+		unit = normalizedUnit;
+	}
+	if (unit !== null && value === null) {
+		return fail("INVALID_FACT", "提供单位时必须同时提供数值。", { fields: ["value", "unit"] });
 	}
 	const notes = op.fact.notes?.trim() ?? current?.notes ?? "";
-	if (notes && !validGoalText(notes))
-		return fail("INVALID_FACT", "训练备注不能超过 4000 个字符。", { fields: ["notes"] });
-	const fact: WorkoutFact = { day, time, activity, notes };
+	if (notes && !validGoalText(notes)) return fail("INVALID_FACT", "备注不能超过 4000 个字符。", { fields: ["notes"] });
+	const fact: WorkoutFact = { day, time, activity, value, unit, notes };
 	const result = current ? store.correctWorkout(current, fact) : store.record(fact);
 	const data = { record: result.record };
+	const valueSuffix = value !== null ? ` ${value}${unit ? ` ${unit}` : ""}` : "";
 	switch (result.status) {
 		case "saved":
 			return ok(
-				`${current ? "已更正" : "已记录"}：${day}${time ? ` ${time}` : ""} ${activityLabels[activity]}${notes ? `，${notes}` : ""}。`,
+				`${current ? "已更正" : "已记录"}：${day}${time ? ` ${time}` : ""} ${categoryLabel(activity)}${valueSuffix}${notes ? `，${notes}` : ""}。`,
 				data,
 			);
 		case "unchanged":
@@ -370,9 +527,9 @@ function saveRecord(store: GoalStore, op: Static<typeof recordParameters>["opera
 		case "duplicate":
 			return current
 				? fail("POSSIBLE_DUPLICATE", "更正后会和另一条记录重复，未改动。请核对这两条记录。", data)
-				: { status: "no_change", code: "ALREADY_RECORDED", message: "已有同一次训练，未重复记录。", data };
+				: { status: "no_change", code: "ALREADY_RECORDED", message: "已有同一条记录，未重复记录。", data };
 		case "ambiguous":
-			return fail("POSSIBLE_DUPLICATE", "当天有可能是同一次训练，未写入。请核对候选记录或确认各自开始时间。", data);
+			return fail("POSSIBLE_DUPLICATE", "当天有可能是同一条记录，未写入。请核对候选记录或确认各自开始时间。", data);
 		case "conflict":
 			return fail("VERSION_CONFLICT", "原记录已变化，未覆盖。请先读取最新版。", data);
 	}
@@ -403,7 +560,7 @@ function manageGoals(
 	if (op.kind === "set_reference") {
 		const result = store.setReference(op.goalId, op.target, op.action);
 		if (result === "missing_goal") return notFound("目标");
-		if (result === "missing_target") return notFound(op.target.kind === "tracker" ? "追踪项" : "训练记录");
+		if (result === "missing_target") return notFound(op.target.kind === "tracker" ? "追踪项" : "事实记录");
 		return result === "saved" ? ok(op.action === "link" ? "已关联。" : "已解除关联。") : noChange("关联无需更改。");
 	}
 	if (op.kind === "save_material") {
@@ -424,25 +581,74 @@ function manageGoals(
 		store.setTrackerState(op.trackerId, op.state);
 		return ok(`已${op.state === "paused" ? "暂停" : "恢复"}追踪项。`, { tracker: store.tracker(op.trackerId) });
 	}
-	if (op.kind === "add_tracker" && op.metric !== "weekly_runs")
-		return fail("UNSUPPORTED_METRIC", "当前只支持每周跑步次数追踪。");
-	if (op.rule === undefined) return fail("MISSING_RULE", "请说明统计口径：所有跑步、只算户外跑，或只算跑步机。");
-	if (!isRunRule(op.rule)) return fail("UNSUPPORTED_RULE", "当前只支持所有跑步、仅户外跑或仅跑步机。");
+
+	const resolvedMetric = op.kind === "add_tracker" ? resolveMetric(op.metric) : tracker?.metric;
+	if (!resolvedMetric)
+		return fail(
+			"UNSUPPORTED_METRIC",
+			"支持 weekly_count（周期计次）、weekly_sum（周期累计）和 value_trend（数值趋势）。",
+		);
+
+	let categories: string[] | undefined;
+	if (op.categories !== undefined) {
+		categories = normalizeCategories(op.categories);
+		if (!categories) return fail("INVALID_FIELD", "请提供 1 到 12 个有效的类别名称。");
+	} else if (op.rule !== undefined) {
+		if (!isRunRule(op.rule)) return fail("UNSUPPORTED_RULE", "跑步快捷口径只支持所有跑步、仅户外跑或仅跑步机。");
+		categories = runRuleCategories(op.rule);
+	} else if (op.kind === "edit_tracker" && tracker && op.unit !== undefined) {
+		categories = tracker.categories;
+	} else {
+		return fail(
+			"MISSING_RULE",
+			"请说明统计口径：纳入哪些类别（categories），或跑步快捷口径（all / outdoor / treadmill）。",
+		);
+	}
+
+	let unit: string | null;
+	if (resolvedMetric === "weekly_count") {
+		unit = null;
+	} else {
+		const rawUnit = op.unit === undefined ? (op.kind === "edit_tracker" ? tracker?.unit : undefined) : op.unit;
+		if (!rawUnit) return fail("MISSING_UNIT", "周期累计与数值趋势追踪项需要明确统计单位（unit）。");
+		const normalizedUnit = normalizeUnit(rawUnit);
+		if (!normalizedUnit) return fail("INVALID_FIELD", "单位须为 1 到 20 个有效字符。");
+		unit = normalizedUnit;
+	}
+
 	const name = op.kind === "add_tracker" ? op.name.trim() : (tracker?.name ?? "");
 	if (op.kind === "add_tracker") {
 		if (!validGoalName(name)) return fail("INVALID_FIELD", "追踪项名称必须为 1 到 60 个字符。");
 		const existing = store.trackerNamed(name);
-		if (existing)
-			return existing.rule === op.rule
+		if (existing) {
+			return existing.metric === resolvedMetric &&
+				sameCategories(existing.categories, categories) &&
+				existing.unit === unit
 				? noChange("已有相同追踪项。", { tracker: existing })
 				: fail("NAME_CONFLICT", "同名追踪项已有不同规则，不自动覆盖。", { tracker: existing });
-	} else if (tracker?.rule === op.rule) return noChange("追踪项已是该统计口径。", { tracker });
+		}
+	} else if (tracker && sameCategories(tracker.categories, categories) && tracker.unit === unit) {
+		return noChange("追踪项已是该统计口径。", { tracker });
+	}
+
 	if (proposal) {
 		const { threadId, requestId, publish } = proposal;
-		if (!store.propose(threadId, requestId, { name, trackerId: tracker?.id, rule: op.rule })) {
+		if (
+			!store.propose(threadId, requestId, {
+				name,
+				trackerId: tracker?.id,
+				metric: resolvedMetric,
+				categories,
+				unit,
+			})
+		) {
 			const prior = store.proposalForRequest(threadId, requestId);
 			if (prior?.state === "pending") {
-				return prior.trackerId === (tracker?.id ?? null) && prior.name === name && prior.rule === op.rule
+				return prior.trackerId === (tracker?.id ?? null) &&
+					prior.name === name &&
+					prior.metric === resolvedMetric &&
+					sameCategories(prior.categories, categories) &&
+					prior.unit === unit
 					? pending()
 					: fail("PROPOSAL_CONFLICT", "这条消息已有其他待确认建议，没有提交新建议。");
 			}
@@ -451,15 +657,18 @@ function manageGoals(
 		publish();
 		return pending();
 	}
+
 	if (op.kind === "add_tracker") {
-		store.addTracker(name, op.rule);
-		return ok(`已新增「${name}」：${ruleLabels[op.rule]}。符合口径的已有训练一并纳入。`, {
-			tracker: store.trackerNamed(name),
+		store.addTracker(name, { metric: resolvedMetric, categories, unit });
+		const created = store.trackerNamed(name);
+		return ok(`已新增「${name}」：${created ? trackerRuleLabel(created) : ""}。符合口径的已有记录一并纳入。`, {
+			tracker: created,
 		});
 	}
-	if (!store.editTracker(op.trackerId, op.rule, op.revision))
+	if (!store.editTracker(op.trackerId, { categories, unit }, op.revision))
 		return fail("VERSION_CONFLICT", "追踪项已变化，请重新查询。");
-	return ok(`「${name}」已改为${ruleLabels[op.rule]}，历史按新规则重算。`, { tracker: store.tracker(op.trackerId) });
+	const updated = store.tracker(op.trackerId);
+	return ok(`「${name}」已改为${updated ? trackerRuleLabel(updated) : ""}，历史按新规则重算。`, { tracker: updated });
 }
 
 function run(
