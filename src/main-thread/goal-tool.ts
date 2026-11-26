@@ -281,7 +281,7 @@ export function goalTools(
 				messages: attachTurnContext(withRules, [
 					{
 						tag: "personal_assistant_goal_date",
-						body: `本轮用户消息时间：${calendar.day(input.receivedAt)} ${calendar.time(input.receivedAt)}（${calendar.timeZone}）。`,
+						body: `当前真实时间：${calendar.day(input.receivedAt)}（${calendar.weekday(input.receivedAt)}）${calendar.time(input.receivedAt)}（${calendar.timeZone}）。回答日期、星期和几点等问题时以此为准。`,
 					},
 					{ tag: "personal_assistant_active_goals", body: goals },
 				]),

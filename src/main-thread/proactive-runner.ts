@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SearchClient } from "./anysearch.ts";
 import { fetchUrlTool } from "./fetch-url.ts";
+import { GoalCalendar } from "./goal-calendar.ts";
 import type { GoalStore } from "./goal-store.ts";
 import { goalTools } from "./goal-tool.ts";
 import type { MainThread } from "./main-thread.ts";
@@ -398,8 +399,9 @@ export class ProactiveRunner {
 }
 
 function buildBackgroundPrompt(job: ScheduledJob, nowMs: number, timeZone: string): string {
+	const weekday = new GoalCalendar(timeZone).weekday(nowMs);
 	const parts = [
-		`当前时间（${timeZone}）：${formatLocalDateTime(nowMs, timeZone)}`,
+		`当前真实时间（${timeZone}）：${formatLocalDateTime(nowMs, timeZone)}（${weekday}）`,
 		`定时任务名称：${job.title}`,
 		`任务要求：\n${job.prompt ?? job.title}`,
 	];

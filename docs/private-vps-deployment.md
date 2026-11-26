@@ -511,6 +511,15 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active`，近 2 分钟无错误日志，VPS 可用内存约 552 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、`/assets/index-DuLmh9N6.js` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-image-slice-fix-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
 
+## 43. 每轮时间上下文补全星期与明确系统时钟指引上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-turn-weekday-time-01`，上一版 `/opt/personal-assistant/releases/20261126-model-driven-goal-record-01` 保留。修复模型在普通对话中自行推算星期易错（如将周四算成周三）以及忽略临时时间块声称不知道当前几点的问题。
+- [goal-calendar.ts](../src/main-thread/goal-calendar.ts) 新增 `weekday(timestamp)` 按用户时区输出中文星期；[goal-tool.ts](../src/main-thread/goal-tool.ts) 保持 ADR 0020 临时上下文注入（不破坏前缀缓存），将所有主会话与旁聊每轮附带的时间块更新为明确包含日期、星期与 24 小时制本地时间的「当前真实时间」；[proactive-runner.ts](../src/main-thread/proactive-runner.ts) 后台定时任务同步补上星期几；[pi-session.ts](../src/main-thread/pi-session.ts) 在静态系统提示词中明确告知模型直接以每轮消息前的「当前真实时间」上下文块为准。未改动前端、依赖、数据库结构、systemd、Nginx、登录或模型策略配置。
+- 本地 `npm run format`、`npm run check`（145 个文件零警告）与 [p1-capabilities.test.ts](../test/p1-capabilities.test.ts)（含跨时区/跨日 `GoalCalendar.weekday` 与时间块注入新用例，5/5）、[goal.test.ts](../test/goal.test.ts) 及 [memory.test.ts](../test/memory.test.ts)（含静态首部系统提示词前缀缓存一致性校验）全部通过。
+- 切换前与停服后均确认 `assistant`（7 队列）与 `lxy`（2 队列）全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/turn-weekday-time-20261126T145308Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active`，近 2 分钟无错误日志，VPS 可用内存约 568 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-model-driven-goal-record-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
+
 ## 41. 后台工作引擎与通知底座上线（阶段 2）
 
 - 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-proactive-jobs-01`，上一版 `/opt/personal-assistant/releases/20261126-p1-capabilities-01` 保留。依据 [ADR 0032](adr/0032-background-job-execution-and-isolation.md)、[ADR 0033](adr/0033-scheduled-jobs-and-task-management.md)、[ADR 0034](adr/0034-proactive-messages-and-notification-events.md)、更新后的 [GLOSSARY.md](GLOSSARY.md) 与 `.scratch/proactive-jobs/spec.md`，落地每账号独立的后台定时任务引擎与统一主动通知底座：

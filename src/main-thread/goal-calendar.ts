@@ -1,8 +1,19 @@
+const weekdayMap: Record<string, string> = {
+	Mon: "星期一",
+	Tue: "星期二",
+	Wed: "星期三",
+	Thu: "星期四",
+	Fri: "星期五",
+	Sat: "星期六",
+	Sun: "星期日",
+};
+
 // Keeps user-local dates separate from server time and uses calendar days for week arithmetic.
 export class GoalCalendar {
 	readonly timeZone: string;
 	readonly #format: Intl.DateTimeFormat;
 	readonly #clock: Intl.DateTimeFormat;
+	readonly #weekday: Intl.DateTimeFormat;
 
 	constructor(timeZone: string) {
 		this.#format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
@@ -12,6 +23,7 @@ export class GoalCalendar {
 			minute: "2-digit",
 			hourCycle: "h23",
 		});
+		this.#weekday = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" });
 		this.timeZone = this.#format.resolvedOptions().timeZone;
 	}
 
@@ -21,6 +33,10 @@ export class GoalCalendar {
 
 	time(timestamp: number): string {
 		return this.#clock.format(timestamp);
+	}
+
+	weekday(timestamp: number): string {
+		return weekdayMap[this.#weekday.format(timestamp)] ?? "";
 	}
 }
 

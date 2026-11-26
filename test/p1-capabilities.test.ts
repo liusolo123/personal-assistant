@@ -9,6 +9,7 @@ import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { SearchClient } from "../src/main-thread/anysearch.ts";
 import { type FetchLookup, fetchPublicBytes } from "../src/main-thread/fetch-url.ts";
+import { GoalCalendar } from "../src/main-thread/goal-calendar.ts";
 import { GoalStore } from "../src/main-thread/goal-store.ts";
 import { goalTools } from "../src/main-thread/goal-tool.ts";
 import { memoryContext } from "../src/main-thread/memory-context.ts";
@@ -448,5 +449,48 @@ describe("read_web_page public PDF reading (ADR 0031)", () => {
 		assert.equal(r4.isError, true);
 		assert.match((r4.content[0] as { text: string }).text, /不是有效的 PDF/);
 		assert.equal(access.budget.pages, 0);
+	});
+});
+
+describe("turn time and weekday context", () => {
+	test("formats local date, Chinese weekday, and 24-hour clock across timezones and attaches them to turn context", async (t) => {
+		const ts = Date.parse("2026-11-26T14:37:00Z"); // 2026-11-26 22:37 Thu in Asia/Shanghai; 2026-11-26 09:37 Thu in America/New_York
+		const shanghai = new GoalCalendar("Asia/Shanghai");
+		assert.equal(shanghai.day(ts), "2026-11-26");
+		assert.equal(shanghai.weekday(ts), "星期四");
+		assert.equal(shanghai.time(ts), "22:37");
+
+		const lateUtc = Date.parse("2026-11-26T16:05:00Z"); // 2026-11-27 00:05 Fri in Asia/Shanghai
+		assert.equal(shanghai.day(lateUtc), "2026-11-27");
+		assert.equal(shanghai.weekday(lateUtc), "星期五");
+		assert.equal(shanghai.time(lateUtc), "00:05");
+
+		const dir = await mkdtemp(join(tmpdir(), "assistant-time-ctx-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const store = new GoalStore(dir, "Asia/Shanghai", () => ts);
+		t.after(() => store.close());
+		const { extension } = goalTools(
+			store,
+			"main",
+			() => ({ requestId: "r1", text: "现在几点", receivedAt: ts }),
+			() => {},
+		);
+		let handler: ((event: { messages: unknown[] }) => { messages: unknown[] } | undefined) | undefined;
+		extension({
+			on(event: string, fn: (event: { messages: unknown[] }) => { messages: unknown[] } | undefined) {
+				if (event === "context_with_system") handler = fn;
+			},
+		} as never);
+		assert(handler);
+		const out = handler({
+			messages: [
+				{ role: "system", content: "sys", sections: {} },
+				{ role: "user", content: "现在几点，今天周几" },
+			],
+		});
+		const userMsg = out?.messages[1] as { content: { type: string; text: string }[] };
+		const timeBlock = userMsg.content.find((block) => block.text.includes("<personal_assistant_goal_date>"));
+		assert(timeBlock);
+		assert.match(timeBlock.text, /当前真实时间：2026-11-26（星期四）22:37（Asia\/Shanghai）/);
 	});
 });
