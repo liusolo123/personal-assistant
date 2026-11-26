@@ -471,3 +471,12 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（2 个队列）全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/queued-insert-copy-20261126T091305Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
 - 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active` 且按各自非 root 账号运行，近 3 分钟无错误日志，VPS 可用内存约 541 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；首页引用新版 `index-pkXWQtVd.js` 与 `index-B0_BGPqn.css`。公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、新版 JS/CSS 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-tool-access-widening-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
+
+## 39. 输入框停止回复纯图标按钮与窄屏单行布局上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-stop-icon-button-01`，上一版 `/opt/personal-assistant/releases/20261126-queued-insert-copy-01` 保留。修复回复进行中时「停止回复」带文字按钮在移动端窄屏下过宽、将发送按钮挤至第二排的问题。
+- 前端 [Composer.tsx](../web/app/chat/Composer.tsx) 移除 `#stop` 内的文字标签，改为实心圆角方块纯图标并补充动态 `aria-label` 与 `title`（`停止回复` / `正在停止`）；[chat.css](../web/app/chat/chat.css) 将 `.stop` 统一为与 `.attachment-picker`、`.send` 一致的 `var(--touch)` 圆形按钮并保留浅底描边区分，同时将 `#composer > .actions` 设为单行不换行并允许 `.actions-left` 与模型选择器自适应收缩。未修改后端、依赖、数据格式、systemd、Nginx、登录或模型配置。
+- 本地 `npm run format`、`npm run build:web` 与 `npm run check`（133 个文件零警告）通过；`CHROMIUM_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node --test test/main-thread.test.ts`（41 项）全部通过，并在 [main-thread.test.ts](../test/main-thread.test.ts) 390px 窄屏用例中新增停止按钮无可见文本、`aria-label` 及与发送按钮同行同宽断言。
+- 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（2 个队列）全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/stop-icon-button-20261126T092943Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active`，近 3 分钟无错误日志，VPS 可用内存约 571 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；首页引用新版 `index-DhHGPERT.js` 与 `index-BJDpk2U2.css`。公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、新版 JS/CSS 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-queued-insert-copy-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。

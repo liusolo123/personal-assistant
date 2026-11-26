@@ -1880,14 +1880,24 @@ describe("chat attachments", () => {
 				messageWidth: number;
 				messageBottom: number;
 				actionsTop: number;
+				stopText: string;
+				stopLabel: string | null;
+				stopTop: number;
+				stopWidth: number;
+				sendTop: number;
+				sendWidth: number;
 			}>(`(() => {
 				const history = document.querySelector(".history");
 				const composer = document.querySelector("#composer");
 				const message = document.querySelector("#message");
 				const actions = document.querySelector("#composer > .actions");
+				const stop = document.querySelector("#stop");
+				const send = document.querySelector("#send");
 				const cRect = composer.getBoundingClientRect();
 				const mRect = message.getBoundingClientRect();
 				const aRect = actions.getBoundingClientRect();
+				const stopRect = stop.getBoundingClientRect();
+				const sendRect = send.getBoundingClientRect();
 				return {
 					stacked: composer.dataset.stacked ?? null,
 					empty: history.dataset.empty ?? null,
@@ -1895,6 +1905,12 @@ describe("chat attachments", () => {
 					messageWidth: mRect.width,
 					messageBottom: mRect.bottom,
 					actionsTop: aRect.top,
+					stopText: stop.textContent.trim(),
+					stopLabel: stop.getAttribute("aria-label"),
+					stopTop: stopRect.top,
+					stopWidth: stopRect.width,
+					sendTop: sendRect.top,
+					sendWidth: sendRect.width,
 				};
 			})()`);
 
@@ -1907,6 +1923,16 @@ describe("chat attachments", () => {
 			assert.ok(
 				layout.messageBottom <= layout.actionsTop,
 				`expected input above actions (${layout.messageBottom} vs ${layout.actionsTop})`,
+			);
+			assert.equal(layout.stopText, "");
+			assert.equal(layout.stopLabel, "停止回复");
+			assert.ok(
+				Math.abs(layout.stopTop - layout.sendTop) <= 2,
+				`expected stop and send on the same row (${layout.stopTop} vs ${layout.sendTop})`,
+			);
+			assert.ok(
+				Math.abs(layout.stopWidth - layout.sendWidth) <= 2,
+				`expected icon-only stop button width to match send (${layout.stopWidth} vs ${layout.sendWidth})`,
 			);
 
 			worker.send("release main");

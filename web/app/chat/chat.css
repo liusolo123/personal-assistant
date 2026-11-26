@@ -1220,7 +1220,7 @@ body,
 
 #composer > .actions {
 	display: flex;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	align-items: center;
 	justify-content: flex-end;
 	gap: 6px;
@@ -1236,6 +1236,7 @@ body,
 	display: flex;
 	align-items: center;
 	gap: 4px;
+	flex: 1 1 auto;
 	min-width: 0;
 	margin-inline-end: auto;
 }
@@ -1243,6 +1244,7 @@ body,
 .model-control {
 	position: relative;
 	min-width: 0;
+	max-width: 100%;
 }
 
 .model-trigger,
@@ -1250,7 +1252,7 @@ body,
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	max-width: min(220px, 44vw);
+	max-width: min(220px, 100%);
 	min-height: 36px;
 	padding: 0 10px;
 	border-radius: 999px;
@@ -1378,14 +1380,21 @@ body,
 }
 
 .attachment-picker,
+.stop,
 .send {
 	width: var(--touch);
+	height: var(--touch);
 	min-height: var(--touch);
+	flex: none;
 	display: grid;
 	place-items: center;
-	border: 0;
 	border-radius: 50%;
 	padding: 0;
+}
+
+.attachment-picker,
+.send {
+	border: 0;
 }
 
 .attachment-picker {
@@ -1411,21 +1420,14 @@ body,
 }
 
 .stop {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	min-height: var(--touch);
-	padding-inline: 12px;
-	border-radius: 10px;
 	border: 1px solid var(--input-line);
 	background: var(--surface);
-	font-size: 0.875rem;
-	font-weight: 600;
+	color: var(--ink);
 }
 
 .stop svg {
-	width: 16px;
-	height: 16px;
+	width: 15px;
+	height: 15px;
 }
 
 .notice {
@@ -1469,6 +1471,7 @@ body,
 	.thread-menu:hover:not(:disabled),
 	.thread-action:hover:not(:disabled),
 	.attachment-picker:hover:not(:disabled),
+	.stop:hover:not(:disabled),
 	.model-trigger:hover:not(:disabled),
 	.model-option-btn:hover:not(:disabled):not([aria-pressed="true"]),
 	.thinking-pill:hover:not(:disabled):not([aria-pressed="true"]),

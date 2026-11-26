@@ -368,22 +368,15 @@ export function Composer({
 							type="button"
 							id="stop"
 							className="stop"
+							aria-label={activeId && stoppingId === activeId ? "正在停止" : "停止回复"}
+							title={activeId && stoppingId === activeId ? "正在停止" : "停止回复"}
 							hidden={!activeId}
 							disabled={stopDisabled}
 							onClick={onStop}
 						>
-							<svg
-								aria-hidden="true"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								strokeWidth="2"
-								strokeLinecap="round"
-								strokeLinejoin="round"
-							>
-								<rect x="6" y="6" width="12" height="12" rx="1" />
+							<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+								<rect x="6" y="6" width="12" height="12" rx="2.5" />
 							</svg>
-							<span>{activeId && stoppingId === activeId ? "正在停止" : "停止回复"}</span>
 						</button>
 
 						<button
