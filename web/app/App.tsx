@@ -226,6 +226,22 @@ export function App() {
 		commandsRef.current?.openThreadDialog(action, title, initial);
 	}
 
+	const activeTitle =
+		view === "goals"
+			? "目标与追踪"
+			: view === "memory"
+				? "长期记忆"
+				: view === "admin"
+					? "管理后台"
+					: chatState.currentTitle;
+
+	const connectionLabel =
+		chatState.connectionState === "online"
+			? "已连接"
+			: chatState.connectionState === "retrying"
+				? "正在重连"
+				: "正在连接";
+
 	return (
 		<div className="chat-shell" data-drawer={docked ? undefined : "true"}>
 			<Sidebar
@@ -258,41 +274,59 @@ export function App() {
 			/>
 
 			<div ref={workspaceRef} id="workspace" className="workspace">
-				<header className="chat-topbar">
-					<button
-						ref={threadMenuRef}
-						id="thread-menu"
-						className="thread-menu"
-						type="button"
-						aria-controls="thread-panel"
-						aria-expanded={panelOpen}
-						aria-label="导航侧栏"
-						title="导航侧栏"
-						onClick={() => setPanelOpen((prev) => !prev)}
-					>
-						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-							<rect x="3" y="4" width="18" height="16" rx="2" />
-							<path d="M9 4v16" />
-						</svg>
-					</button>
+				<div className="floating-topbar">
+					<div className="floating-left">
+						<button
+							ref={threadMenuRef}
+							id="thread-menu"
+							className="float-btn float-btn-circle"
+							type="button"
+							aria-controls="thread-panel"
+							aria-expanded={panelOpen}
+							aria-label="导航侧栏"
+							data-tooltip="导航侧栏"
+							data-tooltip-align="left"
+							onClick={() => setPanelOpen((prev) => !prev)}
+						>
+							<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+								<rect x="3" y="4" width="18" height="16" rx="2" />
+								<path d="M9 4v16" />
+							</svg>
+						</button>
+						<div
+							className="float-btn float-btn-square float-title"
+							data-tooltip={activeTitle}
+							data-tooltip-align="left"
+						>
+							{view === "chat" && (
+								<h1 id="thread-title" title={chatState.currentTitle}>
+									{chatState.currentTitle}
+								</h1>
+							)}
+							{view === "goals" && <h1 id="page-title">目标与追踪</h1>}
+							{view === "memory" && <h1 id="memory-title">长期记忆</h1>}
+							{view === "admin" && <h1 id="admin-title">管理后台</h1>}
+						</div>
+					</div>
 					{view === "chat" && (
-						<h1 id="thread-title" title={chatState.currentTitle}>
-							{chatState.currentTitle}
-						</h1>
-					)}
-					{view === "goals" && <h1 id="page-title">目标与追踪</h1>}
-					{view === "memory" && <h1 id="memory-title">长期记忆</h1>}
-					{view === "admin" && <h1 id="admin-title">管理后台</h1>}
-					{view === "chat" && (
-						<output id="connection" className="connection" data-state={chatState.connectionState}>
-							{chatState.connectionState === "online"
-								? "已连接"
-								: chatState.connectionState === "retrying"
-									? "正在重连"
-									: "正在连接"}
+						<output
+							id="connection"
+							className="float-btn float-btn-circle float-connection"
+							data-state={chatState.connectionState}
+							aria-label={`连接状态：${connectionLabel}`}
+							data-tooltip={connectionLabel}
+							data-tooltip-align="right"
+						>
+							<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+								<path d="M5 12.55a11 11 0 0 1 14.08 0" />
+								<path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+								<circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none" />
+							</svg>
+							<span className="float-badge-dot" aria-hidden="true" />
+							<span className="sr-only">{connectionLabel}</span>
 						</output>
 					)}
-				</header>
+				</div>
 
 				<ChatApp
 					active={view === "chat"}
