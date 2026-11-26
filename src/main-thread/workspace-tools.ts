@@ -149,7 +149,8 @@ function invoke(
 			cwd,
 			"--",
 			"/usr/bin/prlimit",
-			"--fsize=16777216:16777216",
+			"--as=536870912:536870912",
+			"--fsize=67108864:67108864",
 			"--nproc=64:64",
 			"--",
 			"/node",
@@ -159,7 +160,14 @@ function invoke(
 		const child = execFile(
 			sandbox,
 			args,
-			{ env: {}, signal, timeout: 30_000, maxBuffer: 8 * 1024 * 1024, killSignal: "SIGKILL" },
+			// Long document processing gets more room; the other tools stay at 30s (ADR 0028).
+			{
+				env: {},
+				signal,
+				timeout: tool === "bash" ? 120_000 : 30_000,
+				maxBuffer: 8 * 1024 * 1024,
+				killSignal: "SIGKILL",
+			},
 			(error, stdout) => {
 				if (error) {
 					// execFile embeds stderr and host paths in errors, which are not workspace data.

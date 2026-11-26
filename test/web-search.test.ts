@@ -37,6 +37,8 @@ const pageFollowup = "重新读取上一条链接";
 const offlinePageRequest = "不要联网，测试网页正文读取";
 const secondPage = "https://link-only.example/";
 const thirdPage = "https://weather.example/overview";
+const fourthPage = "https://weather.example/details";
+const fifthPage = "https://weather.example/extra";
 const pdfPage = "https://weather.example/report.pdf";
 const rejectedPageUrls = [
 	pdfPage,
@@ -59,6 +61,8 @@ const pagePlans = new Map([
 			[readPage("https://WEATHER.example:443/today#other")],
 			[readPage(secondPage)],
 			[readPage(thirdPage)],
+			[readPage(fourthPage)],
+			[readPage(fifthPage)],
 		],
 	],
 	[pageFollowup, [[readPage(source)]]],
@@ -116,8 +120,13 @@ const batchTopics = ["北京气象", "超时", "上海气象"];
 const batchRequest = `我的邮箱是 ${privateEmail}，分别查三个气象主题`;
 const batchPlans: Record<string, { calls: (string | string[])[]; next?: string[] }> = {
 	[batchRequest]: { calls: [batchTopics], next: batchTopics },
-	混合单条和批量: { calls: ["单条", ["不能发出甲", "不能发出乙", "不能发出丙"]], next: ["批量甲", "批量乙"] },
-	两个并行批次: { calls: [["批次一甲", "批次一乙"], ["批次二甲", "批次二乙"], "批次外查询"] },
+	混合单条和批量: {
+		calls: ["单条一", "单条二", "单条三", "单条四", ["不能发出甲", "不能发出乙", "不能发出丙"]],
+		next: ["批量甲", "批量乙"],
+	},
+	三个并行批次: {
+		calls: [["批次一甲", "批次一乙"], ["批次二甲", "批次二乙"], ["批次三甲", "批次三乙"], "批次外查询"],
+	},
 	批量包含非法项: { calls: [["不应发出的合法项", "   "]], next: batchTopics },
 	"不联网，测试批量搜索": { calls: [batchTopics] },
 };
@@ -140,6 +149,7 @@ const plan: Record<string, string[]> = {
 	[weatherRequest]: ["北京天气"],
 	"今天上海天气怎么样？": ["上海 今日 天气"],
 	帮我上网查四个主题: ["甲", "乙", "丙", "丁"],
+	帮我上网查七个主题: ["甲", "乙", "丙", "丁", "戊", "己", "庚"],
 	"不联网，告诉我今天的天气": ["不能发出的查询"],
 	"这次请查普通网页；「只查学术来源」不是本条要求。": ["公开气象资料"],
 	查一下公开的密码重置文档: [publicQuery],
@@ -148,13 +158,13 @@ const plan: Record<string, string[]> = {
 	查一下鉴权失败: ["鉴权失败", "不得重试"],
 	查一下限流: ["限流", "不得重试"],
 	查一下额度用尽: ["额度用尽", "不得重试"],
-	查一下超时: ["超时", "不得重试"],
-	查一下上游408: ["上游408", "不得重试"],
-	查一下上游504: ["上游504", "不得重试"],
+	查一下超时: ["超时", "换词重试"],
+	查一下上游408: ["上游408", "换词重试"],
+	查一下上游504: ["上游504", "换词重试"],
 	查一下跳转: ["跳转"],
 	上网查内部未分类词: ["未分类词"],
 	先查旧主题: [oldHeld, "旧查询二", oldHeld],
-	改查新主题: [oldHeld, "新查询二", "新查询三", "新查询四"],
+	改查新主题: [oldHeld, "新查询二", "新查询三", "新查询四", "新查询五"],
 	主会话慢搜索: [stopHeld, "停止后不能发出"],
 	旁聊慢搜索: [sideHeld],
 	"改成不联网，只用现有结果": ["不能发出的查询"],
@@ -207,7 +217,7 @@ test("the shared entrance authorizes search through private sockets", async (t) 
 	);
 });
 
-test("permission, no-network, and the three-query budget gate outbound calls", async (t) => {
+test("permission, no-network, and the six-query budget gate outbound calls", async (t) => {
 	const app = await start(t);
 	const guest = await app.request("/api/main/messages", { requestId: "guest", text: "今天上海天气怎么样？" }, "guest");
 	assert.equal(guest.status, 401);
@@ -232,14 +242,16 @@ test("permission, no-network, and the three-query budget gate outbound calls", a
 		await app.chat("/api/main", text);
 	}
 	assert.deepEqual(app.calls, []);
-	const limited = await app.chat("/api/main", "帮我上网查四个主题");
+	await app.chat("/api/main", "帮我上网查四个主题");
+	const limited = await app.chat("/api/main", "帮我上网查七个主题");
 	assert.match(limited.history, /预算已用完.*未查项/);
 	await app.chat("/api/main", "上网查内部未分类词");
 	await app.chat("/api/main", "帮我上网查四个主题");
-	assert.deepEqual(
-		app.calls.map(({ query }) => query),
-		["甲", "乙", "丙", "未分类词", "甲", "乙", "丙"],
-	);
+	const queries = app.calls.map(({ query }) => query);
+	assert.deepEqual(queries.slice(0, 4).sort(), ["甲", "乙", "丙", "丁"].sort());
+	assert.deepEqual(queries.slice(4, 10).sort(), ["甲", "乙", "丙", "丁", "戊", "己"].sort());
+	assert.deepEqual(queries.slice(10, 11), ["未分类词"]);
+	assert.deepEqual(queries.slice(11).sort(), ["甲", "乙", "丙", "丁"].sort());
 });
 
 test("valid model queries are not filtered by keyword, while malformed queries are rejected", async (t) => {
@@ -261,25 +273,46 @@ test("source wording in user text does not block the model's web search", async 
 	);
 });
 
-test("empty results and provider failures are reported without retries, redirects, or fabricated links", async (t) => {
+test("provider failures follow per-category retry rules without redirects or fabricated links", async (t) => {
 	const app = await start(t);
+	const empty = await app.chat("/api/main", "查一下空结果");
+	assert(empty.history.includes("未找到可引用的结果"));
+	assert(!empty.history.includes("https://"));
 	for (const [query, message] of [
-		["空结果", "未找到可引用的结果"],
 		["鉴权失败", "网页搜索鉴权失败"],
 		["限流", "网页搜索被限流"],
 		["额度用尽", "网页搜索额度耗尽"],
-		["超时", "网页搜索超时"],
-		["上游408", "网页搜索超时"],
-		["上游504", "网页搜索超时"],
-		["跳转", "网页搜索服务暂不可用"],
 	]) {
 		const result = await app.chat("/api/main", `查一下${query}`);
 		assert(result.history.includes(message));
+		assert(result.history.includes("本条消息搜索已停用"));
+		assert(result.history.includes("此前失败，不再发送查询"));
 		assert(!result.history.includes("https://"));
 	}
+	for (const query of ["超时", "上游408", "上游504"]) {
+		const result = await app.chat("/api/main", `查一下${query}`);
+		assert(result.history.includes("网页搜索超时"));
+		assert(result.history.includes("可换关键词重试"));
+		assert(result.history.includes(citation));
+	}
+	const redirect = await app.chat("/api/main", "查一下跳转");
+	assert(redirect.history.includes("网页搜索服务暂不可用"));
+	assert(!redirect.history.includes("https://"));
 	assert.deepEqual(
 		app.calls.map(({ query }) => query),
-		["空结果", "鉴权失败", "限流", "额度用尽", "超时", "上游408", "上游504", "跳转"],
+		[
+			"空结果",
+			"鉴权失败",
+			"限流",
+			"额度用尽",
+			"超时",
+			"换词重试",
+			"上游408",
+			"换词重试",
+			"上游504",
+			"换词重试",
+			"跳转",
+		],
 	);
 	for (const error of ["auth", "rate-limit", "quota", "timeout", "upstream"]) assert(app.logs().includes(error));
 	assert.match(app.logs(), /"error":"timeout","timeoutSource":"local"/);
@@ -299,7 +332,7 @@ test("disabled or incomplete configuration leaves ordinary chat available", asyn
 	}
 });
 
-test("batch search keeps both successful citations, labels the timeout, and never retries the batch", async (t) => {
+test("batch search keeps both successful citations, labels the timeout, and rejects an identical retry", async (t) => {
 	const app = await start(t);
 	const created = await app.request("/api/threads", { title: "批量搜索" });
 	assert.equal(created.status, 201);
@@ -311,7 +344,7 @@ test("batch search keeps both successful citations, labels the timeout, and neve
 		assert(history.includes("北京气象：[天气](https://weather.example/beijing)"));
 		assert(history.includes("上海气象：[天气](https://weather.example/shanghai)"));
 		assert(history.includes("未查到：超时（超时）"));
-		assert(history.includes("此前失败，不再发送查询"));
+		assert(history.includes("与本批或已发出的查询重复"));
 		assert(!history.includes(privateEmail));
 		assert(!history.includes(rawMarker));
 	}
@@ -323,21 +356,24 @@ test("a rejected batch spends nothing and parallel single and batch calls share 
 	const app = await start(t);
 	const mixed = await app.chat("/api/main", "混合单条和批量");
 	assert.match(mixed.history, /预算已用完或不足，没有发送本次查询/);
-	assert.deepEqual(app.calls.map(({ query }) => query).sort(), ["单条", "批量甲", "批量乙"].sort());
-	const parallel = await app.chat("/api/main", "两个并行批次");
+	assert.deepEqual(
+		app.calls.map(({ query }) => query).sort(),
+		["单条一", "单条二", "单条三", "单条四", "批量甲", "批量乙"].sort(),
+	);
+	const parallel = await app.chat("/api/main", "三个并行批次");
 	assert.match(parallel.history, /预算已用完或不足，没有发送本次查询/);
 	assert.deepEqual(
 		app.calls
-			.slice(3)
+			.slice(6)
 			.map(({ query }) => query)
 			.sort(),
-		["批次一甲", "批次一乙", "批次外查询"].sort(),
+		["批次一甲", "批次一乙", "批次二甲", "批次二乙", "批次三甲", "批次三乙"].sort(),
 	);
 	const invalid = await app.chat("/api/main", "批量包含非法项");
 	assert.match(invalid.history, /第 2 项搜索词不能为空或包含控制字符/);
 	assert.deepEqual(
 		app.calls
-			.slice(6)
+			.slice(12)
 			.map(({ query }) => query)
 			.sort(),
 		[...batchTopics].sort(),
@@ -348,7 +384,7 @@ test("a rejected batch spends nothing and parallel single and batch calls share 
 		(await app.request("/api/main/messages", { requestId: "batch-guest", text: batchRequest }, "guest")).status,
 		401,
 	);
-	assert.equal(app.calls.length, 9);
+	assert.equal(app.calls.length, 15);
 });
 
 test("a queued insertion leaves the old budget intact; delivery replaces it without carrying a balance", async (t) => {
@@ -370,10 +406,10 @@ test("a queued insertion leaves the old budget intact; delivery replaces it with
 	assert.equal(await app.held(oldHeld).outcome, "finished");
 	await stream.until(/"insertId":"change"[^}]*"status":"delivered"/);
 	const completed = await stream.until(/"requestId":"budget".*"status":"completed"/);
-	assert.match(completed, /预算已用完.*未查项/);
+	assert.doesNotMatch(completed, /预算已用完/);
 	assert.deepEqual(
 		app.calls.map(({ query }) => query),
-		[oldHeld, "旧查询二", oldHeld, "新查询二", "新查询三"],
+		[oldHeld, "旧查询二", oldHeld, "新查询二", "新查询三", "新查询四", "新查询五"],
 	);
 });
 
@@ -476,8 +512,15 @@ test("vertical failure gives source guidance and a model-directed fallback share
 		assert.match(open.history, /降级到普通网页/);
 		assert(open.history.includes(citation));
 		assert.deepEqual(app.directoryCalls, ["academic", "academic"]);
-		assert.equal(app.calls.length, failure === "directory" ? 1 : 3);
-		if (failure === "vertical") assert.match(open.history, /预算已用完或不足/);
+		assert.equal(app.calls.length, failure === "directory" ? 1 : 5);
+		if (failure === "vertical")
+			assert.deepEqual(
+				app.calls
+					.slice(-2)
+					.map(({ query }) => query)
+					.sort(),
+				["超限乙", "超限甲"],
+			);
 	}
 });
 
@@ -489,10 +532,10 @@ test("page reading accepts direct links, rejects unsupported addresses, and keep
 	const first = await app.chat("/api/main", pageRequest);
 	assert.match(first.history, /正文可用于本次核对/);
 	assert(!first.history.includes(pageMarker));
-	assert.deepEqual(app.extractCalls, [source, secondPage]);
+	assert.deepEqual(app.extractCalls, [source, secondPage, thirdPage, fourthPage]);
 	const next = await app.chat("/api/main", pageFollowup);
 	assert.match(next.history, /已重新读取，未沿用上一条正文/);
-	assert.deepEqual(app.extractCalls, [source, secondPage, source]);
+	assert.deepEqual(app.extractCalls, [source, secondPage, thirdPage, fourthPage, source]);
 	assert.deepEqual(app.calls, []);
 	const saved = await readFile(join(app.dataDir, "main.jsonl"), "utf8");
 	assert.match(saved, /正文仅供当前消息使用/);
@@ -722,11 +765,11 @@ async function start(
 						assert.equal(evidence.text.length, 8_000);
 						assert(!notes[0].includes(rawMarker));
 						if (text === pageFollowup) return fauxAssistantMessage("已重新读取，未沿用上一条正文");
-						const [duplicate, empty, overBudget] = notes.slice(1 + rejectedPageUrls.length);
+						const tail = notes.slice(1 + rejectedPageUrls.length);
 						for (const note of notes.slice(1, 1 + rejectedPageUrls.length)) assert.match(note, /没有发送请求/);
-						assert.match(duplicate, /不重复请求/);
-						assert.match(empty, /未取得可用网页正文/);
-						assert.match(overBudget, /读取额度已用完/);
+						assert.match(tail[0], /不重复请求/);
+						for (const note of tail.slice(1, -1)) assert.match(note, /未取得可用网页正文/);
+						assert.match(tail.at(-1) ?? "", /读取额度已用完/);
 						return fauxAssistantMessage(`正文可用于本次核对：${citation}`);
 					}
 					const queries = plan[text];
@@ -757,7 +800,9 @@ async function start(
 					if (!search.length || (!queries && !batch)) return fauxAssistantMessage("普通回复");
 					const results = messages.slice(userIndex + 1).filter((message) => message.role === "toolResult");
 					if (results.length === 0) {
-						const calls = batch?.calls ?? (queries[1] === "不得重试" ? queries.slice(0, 1) : queries);
+						const calls =
+							batch?.calls ??
+							(queries[1] === "不得重试" || queries[1] === "换词重试" ? queries.slice(0, 1) : queries);
 						return fauxAssistantMessage(
 							calls.map((query) =>
 								typeof query === "string"
@@ -768,8 +813,8 @@ async function start(
 					}
 					if (batch?.next && results.length === batch.calls.length)
 						return fauxAssistantMessage(fauxToolCall("web_search_batch", { queries: batch.next }));
-					if (queries?.[1] === "不得重试" && results.length === 1)
-						return fauxAssistantMessage(fauxToolCall("web_search", { query: "不得重试" }));
+					if ((queries?.[1] === "不得重试" || queries?.[1] === "换词重试") && results.length === 1)
+						return fauxAssistantMessage(fauxToolCall("web_search", { query: queries[1] ?? "" }));
 					const snippets = results.flatMap(({ content }) =>
 						content.flatMap((item) => (item.type === "text" ? [item.text] : [])),
 					);

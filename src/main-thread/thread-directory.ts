@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SearchClient } from "./anysearch.ts";
+import { fetchUrlTool } from "./fetch-url.ts";
 import { GoalStore } from "./goal-store.ts";
 import { goalTools } from "./goal-tool.ts";
 import { localHistory } from "./history.ts";
@@ -343,6 +344,7 @@ export class ThreadDirectory {
 					threadId: id,
 					workspaceEnabled: this.#options.enableWorkspaceTools,
 					searchEnabled: this.#options.search !== undefined,
+					search: this.#options.search,
 					modelPolicy: this.#models,
 					slots: this.#slots,
 					now: this.#options.now,
@@ -433,6 +435,10 @@ export class ThreadDirectory {
 						if (this.#options.openSession)
 							return this.#options.openSession(manager, id, tool, history, memory, goals, search, output);
 						const workspace = workspaceDir ? workspaceTools(workspaceDir, () => worker?.workspaceAccess) : [];
+						const fetch =
+							workspaceDir && this.#options.search
+								? fetchUrlTool(workspaceDir, () => worker?.webSearchAccess)
+								: undefined;
 						const customTools = [
 							tool,
 							history.tool,
@@ -441,6 +447,7 @@ export class ThreadDirectory {
 							...workspace,
 							...search,
 							output,
+							...(fetch ? [fetch] : []),
 						];
 						const resolved = this.#models?.resolveSelection(null, null);
 						return openPiSession(manager, {
