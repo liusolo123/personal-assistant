@@ -124,8 +124,30 @@ const directory = await ThreadDirectory.open({
 							result.includes("已记录") ? "已记录训练" : result.includes("未重复记录") ? "已去重" : "未新增训练",
 						);
 					}
+					if (text === "请记下 2025-11-24 户外跑 6 公里") {
+						return fauxAssistantMessage(
+							fauxToolCall("save_goal_record", {
+								operation: { kind: "add", fact: { day: "2025-11-24", activity: "outdoor", notes: "6 公里" } },
+							}),
+						);
+					}
+					const steerFile = evidence.find(({ file }) => file === "steer-hold.md");
+					if (steerFile && last?.role === "user") {
+						return fauxAssistantMessage(fauxToolCall(batch.name, { item: 2 }));
+					}
 					const exercise = evidence.find(({ file }) => file.startsWith("workout") && file.endsWith(".md"));
 					if (exercise) {
+						const prefaceBlock =
+							last?.role === "user" && typeof last.content !== "string"
+								? last.content.find((block) => block.type === "text" && block.text.includes("附件"))
+								: undefined;
+						const preface = prefaceBlock?.type === "text" ? prefaceBlock.text : undefined;
+						if (preface?.includes("来源会话：")) {
+							assert.match(preface, /不要据此写入事实记录/);
+						} else if (preface) {
+							assert.doesNotMatch(preface, /只按用户当前问题/);
+							assert.match(preface, /直接调用 save_goal_record 记录/);
+						}
 						const date = /2025-11-2[23](?=.*5 公里)/.exec(exercise.text);
 						assert(date);
 						return fauxAssistantMessage(
@@ -519,7 +541,7 @@ const directory = await ThreadDirectory.open({
 			...history.tools,
 			memory.tool,
 			...goals.tools,
-			...(scenario === "insert" || scenario === "memory" ? [batch] : []),
+			...(scenario === "insert" || scenario === "memory" || scenario === "attachments" ? [batch] : []),
 		];
 		const session = await openPiSession(manager, {
 			model: faux.getModel(),

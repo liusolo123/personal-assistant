@@ -1479,6 +1479,44 @@ describe("chat attachments", () => {
 		}
 	});
 
+	test(
+		"steering text inserted during an attachment turn can still call save_goal_record",
+		{ timeout: 20_000 },
+		async (t) => {
+			const dir = await dataDir(t);
+			const worker = launch(t, dir, "attachments", sideFixture);
+			const url = await worker.url();
+			const side = await createSide(url, "运动");
+			const path = `/api/threads/${side}`;
+			const bytes = Buffer.from("附件占位内容");
+			assert.equal((await put(url, path, "steer-att", "steer-att", "steer-hold.md", bytes)).status, 201);
+			await postSide(
+				url,
+				side,
+				"messages",
+				{ requestId: "steer-att", text: "", attachmentDigest: digest(["steer-att"]) },
+				202,
+			);
+			await worker.output(new RegExp(`batch ${side}`));
+			await postSide(
+				url,
+				side,
+				"insert",
+				{ requestId: "steer-att", insertId: "steer-record", text: "请记下 2025-11-24 户外跑 6 公里" },
+				202,
+			);
+			worker.send(`release ${side}`);
+			const done = await finished(url, path, "steer-att");
+			assert.match(done.replies.map(({ text }) => text).join("\n"), /已记录训练/);
+			const db = new DatabaseSync(join(dir, "goals.db"), { readOnly: true });
+			try {
+				assert.equal(db.prepare("SELECT COUNT(*) AS total FROM workouts WHERE day = '2025-11-24'").get()?.total, 1);
+			} finally {
+				db.close();
+			}
+		},
+	);
+
 	test("a follow-up reads the preceding upload even when it had a caption", async (t) => {
 		const dir = await dataDir(t);
 		const worker = launch(t, dir, "attachments", sideFixture);

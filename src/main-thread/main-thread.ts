@@ -74,7 +74,7 @@ type ActiveRequest = {
 	readonly requestAbort: AbortController;
 	search?: { readonly grant: () => boolean; access: SearchAccess | undefined };
 	attachmentTask?: boolean;
-	recordFromAttachment?: ActiveRequest["goalInput"] & { continuation?: true };
+	recordFromAttachment?: ActiveRequest["goalInput"];
 	workspace?: WorkspaceAccess;
 	pending: { insertId: string; text: string; receivedAt: number }[];
 	publishTurn?: () => void;
@@ -377,7 +377,7 @@ export class MainThread {
 		return times;
 	}
 
-	get attachmentRecordInput(): (ActiveRequest["goalInput"] & { continuation?: true }) | undefined {
+	get attachmentRecordInput(): ActiveRequest["goalInput"] | undefined {
 		const active = this.#active;
 		if (active?.phase !== "prompting") return undefined;
 		return active.attachmentTask ? active.recordFromAttachment : active.goalInput;
@@ -802,11 +802,10 @@ export class MainThread {
 		files: Attachment[],
 		owner: MainThread,
 		source?: string,
-		previous?: ActiveRequest["goalInput"],
 	) {
 		const signal = active.requestAbort.signal;
 		active.attachmentTask = true;
-		const task = previous ?? active.goalInput;
+		const task = active.goalInput;
 		const projection = await projectAttachments(
 			files,
 			owner.attachments,
@@ -815,8 +814,7 @@ export class MainThread {
 			signal,
 			owner === this && this.#options.workspaceEnabled === true,
 		);
-		if (!source)
-			active.recordFromAttachment = { ...task, requestId: row.requestId, continuation: previous ? true : undefined };
+		if (!source) active.recordFromAttachment = { ...task, requestId: row.requestId };
 		const workspace: WorkspaceAccess = { mounts: projection.mounts, results: new Map() };
 		active.workspace = workspace;
 		const { session } = active;
@@ -852,14 +850,6 @@ export class MainThread {
 						...input,
 						content: [
 							...text,
-							...(previous
-								? [
-										{
-											type: "text" as const,
-											text: `用户本条补传附件，继续紧邻的上一条用户任务。上一条用户原话：${JSON.stringify(previous.text)}。只有该原话明确要求记录时，才可用该原话调用 save_goal_record；不要猜测日期和项目。`,
-										},
-									]
-								: []),
 							...projection.content,
 							...(active.search?.access ? [{ type: "text" as const, text: publicKeywordNotice }] : []),
 						],
@@ -1011,6 +1001,7 @@ export class MainThread {
 				if (insertion) {
 					markInsertion(this.#manager, insertion.insertId, isolated !== undefined);
 					active.goalInput = { requestId, text: insertion.text, receivedAt: insertion.receivedAt };
+					active.attachmentTask = false;
 					active.workspace = undefined;
 					active.recordFromAttachment = undefined;
 					// Replace the delivered message's budget without cancelling work that already captured it.
