@@ -6,8 +6,9 @@ const assets = new Map([
 	["/", { name: "dist/index.html", type: "text/html" }],
 	["/login.css", { name: "login.css", type: "text/css" }],
 	["/web-session.js", { name: "web-session.js", type: "text/javascript" }],
-	["/memory", { name: "dist/memory.html", type: "text/html" }],
-	["/goals", { name: "dist/goals.html", type: "text/html" }],
+	["/memory", { name: "dist/index.html", type: "text/html" }],
+	["/goals", { name: "dist/index.html", type: "text/html" }],
+	["/admin", { name: "dist/index.html", type: "text/html" }],
 ]);
 
 const builtAsset = /^\/assets\/([a-zA-Z0-9._-]+\.(js|css))$/;
@@ -36,7 +37,7 @@ export function serveChat(path: string, response: ServerResponse, binding?: stri
 export function serveLogin(
 	response: ServerResponse,
 	status: number,
-	next: "/" | "/goals" | "/memory",
+	next: "/" | "/goals" | "/memory" | "/admin",
 	notice = "",
 	remember = false,
 ): void {

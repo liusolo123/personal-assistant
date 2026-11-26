@@ -1,7 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Modal } from "../shared/Modal.tsx";
 import { apiRequest, isSessionEnded } from "../shared/session.ts";
-import { Topbar } from "../shared/Topbar.tsx";
 
 type MemoryKind = "statement" | "inference";
 type ChangeKind = "remember" | "correct" | "forget" | "edit" | "learn" | "infer" | "confirm" | "undo" | "migrate";
@@ -41,7 +40,13 @@ const changeLabels: Record<ChangeKind, string> = {
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 
-export function MemoryApp() {
+type MemoryAppProps = {
+	registerLeaveGuard: (guard: ((proceed: () => void) => boolean) | null) => void;
+};
+
+type PendingDiscard = { kind: "tab" } | { kind: "leave"; proceed: () => void };
+
+export function MemoryApp({ registerLeaveGuard }: MemoryAppProps) {
 	const [tab, setTab] = useState<"entries" | "raw">("entries");
 	const [snapshot, setSnapshot] = useState<MemorySnapshot | undefined>();
 	const [draft, setDraft] = useState("");
@@ -52,7 +57,7 @@ export function MemoryApp() {
 		error: false,
 	});
 	const [pendingForget, setPendingForget] = useState<{ id: string; text: string; version: string } | undefined>();
-	const [discardSwitchOpen, setDiscardSwitchOpen] = useState(false);
+	const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard | null>(null);
 
 	const dirty = snapshot !== undefined && draft !== snapshot.markdown;
 	const hasConflict = Boolean(latest);
@@ -110,10 +115,22 @@ export function MemoryApp() {
 		return () => window.removeEventListener("beforeunload", onBeforeUnload);
 	}, [dirty]);
 
+	useEffect(() => {
+		if (tab !== "raw" || (!dirty && !hasConflict)) {
+			registerLeaveGuard(null);
+			return;
+		}
+		registerLeaveGuard((proceed) => {
+			setPendingDiscard({ kind: "leave", proceed });
+			return false;
+		});
+		return () => registerLeaveGuard(null);
+	}, [tab, dirty, hasConflict, registerLeaveGuard]);
+
 	function handleSwitchTab(next: "entries" | "raw") {
 		if (next === tab) return;
 		if (tab === "raw" && next === "entries" && (dirty || hasConflict)) {
-			setDiscardSwitchOpen(true);
+			setPendingDiscard({ kind: "tab" });
 			return;
 		}
 		setTab(next);
@@ -157,13 +174,9 @@ export function MemoryApp() {
 	const listActionsDisabled = busy || dirty || hasConflict;
 
 	return (
-		<div className="app-shell">
-			<Topbar current="memory" />
+		<div className="memory-shell">
 			<main className="page-main" aria-labelledby="memory-title">
-				<div className="page-header">
-					<h1 id="memory-title" className="page-title">
-						长期记忆
-					</h1>
+				<div className="page-header memory-toolbar">
 					<div className="segmented" role="tablist" aria-label="记忆视图切换">
 						<button
 							id="tab-entries"
@@ -510,16 +523,18 @@ export function MemoryApp() {
 
 			<Modal
 				id="discard-switch-dialog"
-				open={discardSwitchOpen}
+				open={pendingDiscard !== null}
 				title="放弃未保存的草稿？"
 				titleId="discard-switch-title"
-				onClose={() => setDiscardSwitchOpen(false)}
+				onClose={() => setPendingDiscard(null)}
 			>
 				<p className="muted" style={{ margin: 0 }}>
-					原始 MEMORY.md 中有尚未保存的修改。切回条目视图会丢弃这些草稿改动。
+					{pendingDiscard?.kind === "leave"
+						? "原始 MEMORY.md 中有尚未保存的修改。离开当前页面会丢弃这些草稿改动。"
+						: "原始 MEMORY.md 中有尚未保存的修改。切回条目视图会丢弃这些草稿改动。"}
 				</p>
 				<div className="modal-actions">
-					<button type="button" className="btn" onClick={() => setDiscardSwitchOpen(false)}>
+					<button type="button" className="btn" onClick={() => setPendingDiscard(null)}>
 						留下继续编辑
 					</button>
 					<button
@@ -527,14 +542,20 @@ export function MemoryApp() {
 						type="button"
 						className="btn btn-danger-solid"
 						onClick={() => {
+							const action = pendingDiscard;
 							if (snapshot) setDraft(snapshot.markdown);
 							setLatest(undefined);
 							setStatus({ text: "", error: false });
-							setDiscardSwitchOpen(false);
-							setTab("entries");
+							setPendingDiscard(null);
+							if (action?.kind === "leave") {
+								registerLeaveGuard(null);
+								action.proceed();
+							} else {
+								setTab("entries");
+							}
 						}}
 					>
-						放弃草稿并切换
+						{pendingDiscard?.kind === "leave" ? "放弃草稿并离开" : "放弃草稿并切换"}
 					</button>
 				</div>
 			</Modal>

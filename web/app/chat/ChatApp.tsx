@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sessionPath, triggerSessionCheck } from "../shared/session.ts";
 import {
 	attachmentUrl,
@@ -14,7 +14,6 @@ import {
 import { ChatDialogs, type DeleteTargetState, type ResendTargetState, type ThreadDialogState } from "./ChatDialogs.tsx";
 import { Composer } from "./Composer.tsx";
 import { MessageList } from "./MessageList.tsx";
-import { Sidebar } from "./Sidebar.tsx";
 import type {
 	ChatRequest,
 	FileDraft,
@@ -27,11 +26,31 @@ import type {
 	TrackerProposal,
 } from "./types.ts";
 
-export function ChatApp() {
-	const [docked, setDocked] = useState(() => matchMedia("(min-width: 760px)").matches);
-	const [panelOpen, setPanelOpen] = useState(() => matchMedia("(min-width: 760px)").matches);
-	const [logoutVisible, setLogoutVisible] = useState(false);
+export type ChatCommands = {
+	openThreadDialog: (action: "create" | "continue" | "rename", title: string, initial?: string) => void;
+	archiveThread: () => void;
+	switchThread: (id: string, title?: string) => void;
+};
 
+export type ChatSidebarState = {
+	threads: ThreadRow[];
+	currentId: string;
+	currentTitle: string;
+	archived: boolean;
+	continueDisabled: boolean;
+	panelNotice: string;
+	connectionState: "connecting" | "online" | "retrying";
+};
+
+type ChatAppProps = {
+	active: boolean;
+	commandsRef: RefObject<ChatCommands | null>;
+	onStateChange: (state: ChatSidebarState) => void;
+	onNavigateChat: () => void;
+	onDismissDrawer: () => void;
+};
+
+export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, onDismissDrawer }: ChatAppProps) {
 	const [threads, setThreads] = useState<ThreadRow[]>([{ id: "main", title: "主会话", state: "active" }]);
 	const [currentId, setCurrentId] = useState<string>(readStoredThreadId);
 	const [fallbackTitle, setFallbackTitle] = useState("主会话");
@@ -79,14 +98,11 @@ export function ChatApp() {
 	const deleteTriggerRef = useRef<HTMLElement | null>(null);
 	const restoreDeleteFocusRef = useRef(false);
 	const threadNameRef = useRef<HTMLInputElement>(null);
-	const wasDrawerOpenRef = useRef(false);
 	const dragDepthRef = useRef(0);
 
 	const conversationRef = useRef<HTMLElement>(null);
-	const workspaceRef = useRef<HTMLDivElement>(null);
+	const stageRef = useRef<HTMLDivElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
-	const threadMenuRef = useRef<HTMLButtonElement>(null);
-	const panelCloseRef = useRef<HTMLButtonElement>(null);
 
 	const selectionRef = useRef(0);
 	const currentIdRef = useRef(currentId);
@@ -137,59 +153,6 @@ export function ChatApp() {
 		[nearBottom],
 	);
 
-	// Fallback viewport height for browsers without 100dvh
-	useEffect(() => {
-		if (CSS.supports("height", "100dvh")) return;
-		const viewport = window.visualViewport;
-		const resizeChat = () => {
-			if (viewport && viewport.scale !== 1) return;
-			document.documentElement.style.setProperty("--chat-height", `${viewport?.height ?? window.innerHeight}px`);
-		};
-		(viewport ?? window).addEventListener("resize", resizeChat);
-		resizeChat();
-		return () => (viewport ?? window).removeEventListener("resize", resizeChat);
-	}, []);
-
-	// Sync document title
-	useEffect(() => {
-		document.title = `${currentTitle} | 个人助理`;
-	}, [currentTitle]);
-
-	// Check whether form-auth logout button should be visible
-	useEffect(() => {
-		let cancelled = false;
-		void fetch(sessionPath("/auth/session"), { cache: "no-store" })
-			.then((res) => {
-				if (!cancelled && res.status === 204) setLogoutVisible(true);
-			})
-			.catch(() => {});
-		return () => {
-			cancelled = true;
-		};
-	}, []);
-
-	// Responsive docked sidebar handling + inert workspace on mobile drawer
-	useEffect(() => {
-		const mq = matchMedia("(min-width: 760px)");
-		const onChange = () => {
-			setDocked(mq.matches);
-			setPanelOpen(mq.matches);
-		};
-		mq.addEventListener("change", onChange);
-		return () => mq.removeEventListener("change", onChange);
-	}, []);
-
-	useEffect(() => {
-		const drawer = panelOpen && !docked;
-		if (workspaceRef.current) workspaceRef.current.inert = drawer;
-		if (drawer) {
-			panelCloseRef.current?.focus({ preventScroll: true });
-		} else if (wasDrawerOpenRef.current) {
-			threadMenuRef.current?.focus({ preventScroll: true });
-		}
-		wasDrawerOpenRef.current = drawer;
-	}, [panelOpen, docked]);
-
 	useEffect(() => {
 		if (!threadDialog) return;
 		threadNameRef.current?.focus();
@@ -204,32 +167,11 @@ export function ChatApp() {
 	}, [deleteTarget]);
 
 	useEffect(() => {
-		const onKeyDown = (event: globalThis.KeyboardEvent) => {
-			if (
-				event.key !== "Escape" ||
-				event.defaultPrevented ||
-				!panelOpen ||
-				docked ||
-				threadDialog ||
-				deleteTarget ||
-				resendTarget
-			) {
-				return;
-			}
-			event.preventDefault();
-			setPanelOpen(false);
-		};
-		document.addEventListener("keydown", onKeyDown);
 		const el = conversationRef.current;
-		const onConversationClick = () => {
-			if (panelOpen && !docked) setPanelOpen(false);
-		};
+		const onConversationClick = () => onDismissDrawer();
 		el?.addEventListener("click", onConversationClick);
-		return () => {
-			document.removeEventListener("keydown", onKeyDown);
-			el?.removeEventListener("click", onConversationClick);
-		};
-	}, [panelOpen, docked, threadDialog, deleteTarget, resendTarget]);
+		return () => el?.removeEventListener("click", onConversationClick);
+	}, [onDismissDrawer]);
 
 	const loadTrackerProposals = useCallback(async (threadId: string) => {
 		const load = ++proposalLoadRef.current;
@@ -248,7 +190,7 @@ export function ChatApp() {
 
 	const switchThread = useCallback(
 		(id: string, title?: string) => {
-			if (!docked) setPanelOpen(false);
+			onNavigateChat();
 			if (currentIdRef.current === id) return;
 			if (inputText) draftsMapRef.current.set(currentIdRef.current, inputText);
 			else draftsMapRef.current.delete(currentIdRef.current);
@@ -285,7 +227,7 @@ export function ChatApp() {
 			setResendError("");
 			setResendingId(null);
 		},
-		[docked, inputText],
+		[onNavigateChat, inputText],
 	);
 
 	// Directory EventSource
@@ -799,8 +741,8 @@ export function ChatApp() {
 
 	// Workspace file drag-and-drop
 	useEffect(() => {
-		const el = workspaceRef.current;
-		if (!el) return;
+		const el = stageRef.current;
+		if (!el || !active) return;
 		const hasFiles = (event: globalThis.DragEvent) =>
 			Boolean(event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes("Files"));
 		const onDragEnter = (event: globalThis.DragEvent) => {
@@ -836,7 +778,7 @@ export function ChatApp() {
 			el.removeEventListener("dragleave", onDragLeave);
 			el.removeEventListener("drop", onDrop);
 		};
-	}, [pickerDisabled, addFiles]);
+	}, [active, pickerDisabled, addFiles]);
 
 	function handleComposerSubmit(event?: FormEvent) {
 		event?.preventDefault();
@@ -914,7 +856,7 @@ export function ChatApp() {
 	}, []);
 
 	function openThreadDialog(action: "create" | "continue" | "rename", title: string, initial = "") {
-		if (!docked) setPanelOpen(false);
+		onDismissDrawer();
 		setThreadDialog({ action, title });
 		setThreadNameInput(initial);
 		setDialogNotice("");
@@ -954,7 +896,7 @@ export function ChatApp() {
 		else setNotice("");
 		try {
 			await changeThread(`${threadApiPath(currentId)}/${action}`);
-			if (action === "archive" && selected === selectionRef.current && !docked) setPanelOpen(false);
+			if (action === "archive" && selected === selectionRef.current) onDismissDrawer();
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : "操作失败，请重试。";
 			if (selected === selectionRef.current) {
@@ -1132,60 +1074,29 @@ export function ChatApp() {
 		[changeThread, loadTrackerProposals],
 	);
 
+	const continueDisabled = !ready || Boolean(pending) || archived || Boolean(fileDraft?.sending);
+
+	commandsRef.current = {
+		openThreadDialog,
+		archiveThread: () => void handleManageThread("archive"),
+		switchThread,
+	};
+
+	useEffect(() => {
+		onStateChange({
+			threads,
+			currentId,
+			currentTitle,
+			archived,
+			continueDisabled,
+			panelNotice,
+			connectionState,
+		});
+	}, [threads, currentId, currentTitle, archived, continueDisabled, panelNotice, connectionState, onStateChange]);
+
 	return (
-		<div className="chat-shell" data-drawer={docked ? undefined : "true"}>
-			<Sidebar
-				open={panelOpen}
-				panelCloseRef={panelCloseRef}
-				threads={threads}
-				currentId={currentId}
-				currentTitle={currentTitle}
-				archived={archived}
-				continueDisabled={!ready || Boolean(pending) || archived || Boolean(fileDraft?.sending)}
-				panelNotice={panelNotice}
-				logoutVisible={logoutVisible}
-				onClose={() => {
-					setPanelOpen(false);
-					threadMenuRef.current?.focus({ preventScroll: true });
-				}}
-				onSwitchThread={switchThread}
-				onOpenThreadDialog={openThreadDialog}
-				onArchiveThread={() => void handleManageThread("archive")}
-			/>
-
-			<div
-				id="thread-scrim"
-				aria-hidden="true"
-				hidden={!(panelOpen && !docked)}
-				onClick={() => setPanelOpen(false)}
-			/>
-
-			<div ref={workspaceRef} id="workspace" className="workspace">
-				<header className="chat-topbar">
-					<button
-						ref={threadMenuRef}
-						id="thread-menu"
-						className="thread-menu"
-						type="button"
-						aria-controls="thread-panel"
-						aria-expanded={panelOpen}
-						aria-label="会话列表"
-						title="会话列表"
-						onClick={() => setPanelOpen((prev) => !prev)}
-					>
-						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-							<rect x="3" y="4" width="18" height="16" rx="2" />
-							<path d="M9 4v16" />
-						</svg>
-					</button>
-					<h1 id="thread-title" title={currentTitle}>
-						{currentTitle}
-					</h1>
-					<output id="connection" className="connection" data-state={connectionState}>
-						{connectionState === "online" ? "已连接" : connectionState === "retrying" ? "正在重连" : "正在连接"}
-					</output>
-				</header>
-
+		<>
+			<div ref={stageRef} className="chat-stage" hidden={!active}>
 				<main
 					ref={conversationRef}
 					id="conversation"
@@ -1285,6 +1196,6 @@ export function ChatApp() {
 				}}
 				onConfirmResend={(requestId, includeAttachments) => void executeResend(requestId, includeAttachments)}
 			/>
-		</div>
+		</>
 	);
 }

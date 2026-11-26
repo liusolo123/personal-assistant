@@ -1,10 +1,13 @@
-import type { RefObject } from "react";
+import type { MouseEvent, RefObject } from "react";
 import { sessionPath, sessionToken } from "../shared/session.ts";
 import { useTheme } from "../shared/theme.ts";
 import type { ThreadRow } from "./types.ts";
 
+export type AppView = "chat" | "goals" | "memory";
+
 type SidebarProps = {
 	open: boolean;
+	activeView: AppView;
 	panelCloseRef: RefObject<HTMLButtonElement | null>;
 	threads: ThreadRow[];
 	currentId: string;
@@ -14,6 +17,7 @@ type SidebarProps = {
 	panelNotice: string;
 	logoutVisible: boolean;
 	onClose: () => void;
+	onNavigate: (view: "goals" | "memory") => void;
 	onSwitchThread: (id: string, title?: string) => void;
 	onOpenThreadDialog: (action: "create" | "continue" | "rename", title: string, initial?: string) => void;
 	onArchiveThread: () => void;
@@ -21,6 +25,7 @@ type SidebarProps = {
 
 export function Sidebar({
 	open,
+	activeView,
 	panelCloseRef,
 	threads,
 	currentId,
@@ -30,6 +35,7 @@ export function Sidebar({
 	panelNotice,
 	logoutVisible,
 	onClose,
+	onNavigate,
 	onSwitchThread,
 	onOpenThreadDialog,
 	onArchiveThread,
@@ -37,6 +43,13 @@ export function Sidebar({
 	const { label: themeLabel, cycleTheme } = useTheme();
 	const activeThreadRows = threads.filter(({ state }) => state === "active");
 	const archivedThreadRows = threads.filter(({ state }) => state === "archived");
+	const isChat = activeView === "chat";
+
+	function handleNavClick(event: MouseEvent<HTMLAnchorElement>, target: "goals" | "memory") {
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+		event.preventDefault();
+		onNavigate(target);
+	}
 
 	return (
 		<nav id="thread-panel" aria-label="会话列表" hidden={!open}>
@@ -95,7 +108,7 @@ export function Sidebar({
 								data-thread-id={thread.id}
 								data-kind={thread.id === "main" ? "main" : "side"}
 								data-busy={thread.busy ? "true" : undefined}
-								aria-current={thread.id === currentId ? "true" : undefined}
+								aria-current={isChat && thread.id === currentId ? "true" : undefined}
 								title={thread.busy ? `${thread.title}（回复中）` : thread.title}
 								onClick={() => onSwitchThread(thread.id, thread.title)}
 							>
@@ -106,7 +119,7 @@ export function Sidebar({
 					))}
 				</ul>
 
-				<div id="thread-actions" className="thread-actions">
+				<div id="thread-actions" className="thread-actions" hidden={!isChat}>
 					<button
 						type="button"
 						id="continue-thread"
@@ -150,7 +163,7 @@ export function Sidebar({
 									className="thread-row"
 									data-thread-id={thread.id}
 									data-kind="side"
-									aria-current={thread.id === currentId ? "true" : undefined}
+									aria-current={isChat && thread.id === currentId ? "true" : undefined}
 									title={thread.title}
 									onClick={() => onSwitchThread(thread.id, thread.title)}
 								>
@@ -168,7 +181,12 @@ export function Sidebar({
 
 			<ul className="panel-links">
 				<li>
-					<a className="panel-action goal-link" href="/goals">
+					<a
+						className="panel-action goal-link"
+						href="/goals"
+						aria-current={activeView === "goals" ? "page" : undefined}
+						onClick={(event) => handleNavClick(event, "goals")}
+					>
 						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
 							<circle cx="12" cy="12" r="8" />
 							<circle cx="12" cy="12" r="4" />
@@ -178,7 +196,12 @@ export function Sidebar({
 					</a>
 				</li>
 				<li>
-					<a className="panel-action memory-link" href="/memory">
+					<a
+						className="panel-action memory-link"
+						href="/memory"
+						aria-current={activeView === "memory" ? "page" : undefined}
+						onClick={(event) => handleNavClick(event, "memory")}
+					>
 						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
 							<path d="M5 4h14v16H5zM9 4v16m3-11h4m-4 4h4" />
 						</svg>

@@ -15,8 +15,6 @@ export default defineConfig({
 		rollupOptions: {
 			input: {
 				index: resolve(import.meta.dirname, "web/app/index.html"),
-				goals: resolve(import.meta.dirname, "web/app/goals.html"),
-				memory: resolve(import.meta.dirname, "web/app/memory.html"),
 			},
 		},
 	},

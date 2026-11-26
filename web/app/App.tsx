@@ -1,0 +1,301 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChatApp, type ChatCommands, type ChatSidebarState } from "./chat/ChatApp.tsx";
+import { type AppView, Sidebar } from "./chat/Sidebar.tsx";
+import { GoalsApp } from "./goals/GoalsApp.tsx";
+import { MemoryApp } from "./memory/MemoryApp.tsx";
+import { sessionPath } from "./shared/session.ts";
+
+function readView(pathname: string): AppView {
+	if (pathname === "/goals") return "goals";
+	if (pathname === "/memory") return "memory";
+	return "chat";
+}
+
+function viewPath(view: AppView): string {
+	if (view === "goals") return "/goals";
+	if (view === "memory") return "/memory";
+	return "/";
+}
+
+export function App() {
+	const [view, setView] = useState<AppView>(() => readView(window.location.pathname));
+	const [docked, setDocked] = useState(() => matchMedia("(min-width: 760px)").matches);
+	const [panelOpen, setPanelOpen] = useState(false);
+	const [logoutVisible, setLogoutVisible] = useState(false);
+	const [chatState, setChatState] = useState<ChatSidebarState>({
+		threads: [{ id: "main", title: "主会话", state: "active" }],
+		currentId: "main",
+		currentTitle: "主会话",
+		archived: false,
+		continueDisabled: true,
+		panelNotice: "",
+		connectionState: "connecting",
+	});
+
+	const viewRef = useRef<AppView>(view);
+	viewRef.current = view;
+
+	const commandsRef = useRef<ChatCommands | null>(null);
+	const leaveGuardRef = useRef<((proceed: () => void) => boolean) | null>(null);
+	const workspaceRef = useRef<HTMLDivElement>(null);
+	const pageScrollRef = useRef<HTMLDivElement>(null);
+	const threadMenuRef = useRef<HTMLButtonElement>(null);
+	const panelCloseRef = useRef<HTMLButtonElement>(null);
+	const wasDrawerOpenRef = useRef(false);
+
+	const registerLeaveGuard = useCallback((guard: ((proceed: () => void) => boolean) | null) => {
+		leaveGuardRef.current = guard;
+	}, []);
+
+	const runWithLeaveGuard = useCallback((action: () => void) => {
+		const guard = leaveGuardRef.current;
+		if (!guard) {
+			action();
+			return;
+		}
+		setPanelOpen(false);
+		if (guard(action)) action();
+	}, []);
+
+	const navigateToView = useCallback((nextView: AppView, hash = "") => {
+		const nextUrl = `${viewPath(nextView)}${hash}`;
+		if (window.location.pathname !== viewPath(nextView) || window.location.hash !== hash) {
+			window.history.pushState(null, "", nextUrl);
+		}
+		setView(nextView);
+		pageScrollRef.current?.scrollTo(0, 0);
+	}, []);
+
+	const handleNavigateChat = useCallback(() => {
+		setPanelOpen(false);
+		if (viewRef.current !== "chat") navigateToView("chat");
+	}, [navigateToView]);
+
+	const handleDismissDrawer = useCallback(() => {
+		if (!docked) setPanelOpen(false);
+	}, [docked]);
+
+	// Fallback viewport height for browsers without 100dvh
+	useEffect(() => {
+		if (CSS.supports("height", "100dvh")) return;
+		const viewport = window.visualViewport;
+		const resizeApp = () => {
+			if (viewport && viewport.scale !== 1) return;
+			document.documentElement.style.setProperty("--chat-height", `${viewport?.height ?? window.innerHeight}px`);
+		};
+		(viewport ?? window).addEventListener("resize", resizeApp);
+		resizeApp();
+		return () => (viewport ?? window).removeEventListener("resize", resizeApp);
+	}, []);
+
+	// Sync document title
+	useEffect(() => {
+		if (view === "goals") document.title = "目标与追踪 | 个人助理";
+		else if (view === "memory") document.title = "长期记忆 | 个人助理";
+		else document.title = `${chatState.currentTitle} | 个人助理`;
+	}, [view, chatState.currentTitle]);
+
+	// Check whether form-auth logout button should be visible
+	useEffect(() => {
+		let cancelled = false;
+		void fetch(sessionPath("/auth/session"), { cache: "no-store" })
+			.then((res) => {
+				if (!cancelled && res.status === 204) setLogoutVisible(true);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
+	// Responsive docked vs drawer sidebar
+	useEffect(() => {
+		const mq = matchMedia("(min-width: 760px)");
+		const onChange = () => {
+			setDocked(mq.matches);
+			if (!mq.matches) setPanelOpen(false);
+		};
+		mq.addEventListener("change", onChange);
+		return () => mq.removeEventListener("change", onChange);
+	}, []);
+
+	// Mobile drawer inert & focus management
+	useEffect(() => {
+		const drawer = panelOpen && !docked;
+		if (workspaceRef.current) workspaceRef.current.inert = drawer;
+		if (drawer) {
+			panelCloseRef.current?.focus({ preventScroll: true });
+		} else if (wasDrawerOpenRef.current) {
+			threadMenuRef.current?.focus({ preventScroll: true });
+		}
+		wasDrawerOpenRef.current = drawer;
+	}, [panelOpen, docked]);
+
+	// Escape closes open sidebar when no modal dialog is open
+	useEffect(() => {
+		const onKeyDown = (event: globalThis.KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented || !panelOpen || document.querySelector("dialog[open]")) {
+				return;
+			}
+			event.preventDefault();
+			setPanelOpen(false);
+			threadMenuRef.current?.focus({ preventScroll: true });
+		};
+		document.addEventListener("keydown", onKeyDown);
+		return () => document.removeEventListener("keydown", onKeyDown);
+	}, [panelOpen]);
+
+	// Browser back/forward navigation across views
+	useEffect(() => {
+		const onPopState = () => {
+			const nextView = readView(window.location.pathname);
+			if (nextView === viewRef.current) return;
+			const nextUrl = `${window.location.pathname}${window.location.hash}`;
+			const guard = leaveGuardRef.current;
+			if (guard) {
+				window.history.pushState(null, "", viewPath(viewRef.current));
+				setPanelOpen(false);
+				if (
+					guard(() => {
+						window.history.pushState(null, "", nextUrl);
+						setView(nextView);
+						pageScrollRef.current?.scrollTo(0, 0);
+					})
+				) {
+					window.history.pushState(null, "", nextUrl);
+					setView(nextView);
+					pageScrollRef.current?.scrollTo(0, 0);
+				}
+				return;
+			}
+			setPanelOpen(false);
+			setView(nextView);
+			pageScrollRef.current?.scrollTo(0, 0);
+		};
+		window.addEventListener("popstate", onPopState);
+		return () => window.removeEventListener("popstate", onPopState);
+	}, []);
+
+	function handleSidebarNavigate(target: "goals" | "memory") {
+		if (target === view) {
+			setPanelOpen(false);
+			if (target === "goals" && window.location.hash && window.location.hash !== "#/") {
+				window.location.hash = "/";
+			}
+			return;
+		}
+		runWithLeaveGuard(() => {
+			setPanelOpen(false);
+			navigateToView(target);
+		});
+	}
+
+	function handleSidebarSwitchThread(id: string, title?: string) {
+		if (view !== "chat") {
+			runWithLeaveGuard(() => {
+				setPanelOpen(false);
+				commandsRef.current?.switchThread(id, title);
+				navigateToView("chat");
+			});
+			return;
+		}
+		setPanelOpen(false);
+		commandsRef.current?.switchThread(id, title);
+	}
+
+	function handleSidebarOpenThreadDialog(action: "create" | "continue" | "rename", title: string, initial?: string) {
+		if (view !== "chat") {
+			runWithLeaveGuard(() => {
+				setPanelOpen(false);
+				commandsRef.current?.openThreadDialog(action, title, initial);
+			});
+			return;
+		}
+		setPanelOpen(false);
+		commandsRef.current?.openThreadDialog(action, title, initial);
+	}
+
+	return (
+		<div className="chat-shell" data-drawer={docked ? undefined : "true"}>
+			<Sidebar
+				open={panelOpen}
+				activeView={view}
+				panelCloseRef={panelCloseRef}
+				threads={chatState.threads}
+				currentId={chatState.currentId}
+				currentTitle={chatState.currentTitle}
+				archived={chatState.archived}
+				continueDisabled={chatState.continueDisabled}
+				panelNotice={chatState.panelNotice}
+				logoutVisible={logoutVisible}
+				onClose={() => {
+					setPanelOpen(false);
+					threadMenuRef.current?.focus({ preventScroll: true });
+				}}
+				onNavigate={handleSidebarNavigate}
+				onSwitchThread={handleSidebarSwitchThread}
+				onOpenThreadDialog={handleSidebarOpenThreadDialog}
+				onArchiveThread={() => commandsRef.current?.archiveThread()}
+			/>
+
+			<div
+				id="thread-scrim"
+				aria-hidden="true"
+				hidden={!(panelOpen && !docked)}
+				onClick={() => setPanelOpen(false)}
+			/>
+
+			<div ref={workspaceRef} id="workspace" className="workspace">
+				<header className="chat-topbar">
+					<button
+						ref={threadMenuRef}
+						id="thread-menu"
+						className="thread-menu"
+						type="button"
+						aria-controls="thread-panel"
+						aria-expanded={panelOpen}
+						aria-label="导航侧栏"
+						title="导航侧栏"
+						onClick={() => setPanelOpen((prev) => !prev)}
+					>
+						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+							<rect x="3" y="4" width="18" height="16" rx="2" />
+							<path d="M9 4v16" />
+						</svg>
+					</button>
+					{view === "chat" && (
+						<h1 id="thread-title" title={chatState.currentTitle}>
+							{chatState.currentTitle}
+						</h1>
+					)}
+					{view === "goals" && <h1 id="page-title">目标与追踪</h1>}
+					{view === "memory" && <h1 id="memory-title">长期记忆</h1>}
+					{view === "chat" && (
+						<output id="connection" className="connection" data-state={chatState.connectionState}>
+							{chatState.connectionState === "online"
+								? "已连接"
+								: chatState.connectionState === "retrying"
+									? "正在重连"
+									: "正在连接"}
+						</output>
+					)}
+				</header>
+
+				<ChatApp
+					active={view === "chat"}
+					commandsRef={commandsRef}
+					onStateChange={setChatState}
+					onNavigateChat={handleNavigateChat}
+					onDismissDrawer={handleDismissDrawer}
+				/>
+
+				{view !== "chat" && (
+					<div ref={pageScrollRef} className="page-scroll" data-view={view}>
+						{view === "goals" && <GoalsApp />}
+						{view === "memory" && <MemoryApp registerLeaveGuard={registerLeaveGuard} />}
+					</div>
+				)}
+			</div>
+		</div>
+	);
+}

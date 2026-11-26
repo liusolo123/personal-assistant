@@ -1754,6 +1754,181 @@ describe("chat attachments", () => {
 			assert.deepEqual(browser.consoleErrors(), []);
 		},
 	);
+
+	test(
+		"unified SPA shell keeps sidebar collapsed by default, switches views cleanly, guards dirty memory, and keeps chat alive",
+		{ skip: !CHROMIUM, timeout: 30_000 },
+		async (t) => {
+			const dir = await dataDir(t);
+			const worker = launch(t, dir, undefined, sideFixture);
+			const url = await worker.url();
+			const browser = await Browser.start();
+			t.after(() => browser.close());
+			await browser.setViewport(1280, 800);
+			const click = (selector: string) =>
+				browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+
+			await browser.open(url);
+			await browser.waitFor(
+				`document.querySelector("#connection")?.dataset.state === "online"`,
+				5000,
+				"chat online",
+			);
+
+			// Default collapsed on desktop viewport
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), true);
+			assert.equal(
+				await browser.evaluate(`document.querySelector("#thread-menu").getAttribute("aria-expanded")`),
+				"false",
+			);
+
+			// Start a held reply and type an unsent draft to verify chat keep-alive across SPA view switches
+			await postSide(url, "main", "messages", { requestId: "spa-hold", text: "hold reply" }, 202);
+			await worker.output(/holding main/);
+			await browser.waitFor(`!document.querySelector("#stop").hidden`, 5000, "reply running");
+			await browser.evaluate(`document.querySelector("#message").focus()`);
+			await browser.insertText("跨页保活草稿");
+
+			// Expand sidebar on desktop: docked (not fixed), switch to /goals -> auto collapses
+			await click("#thread-menu");
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), false);
+			assert.notEqual(
+				await browser.evaluate(`getComputedStyle(document.querySelector("#thread-panel")).position`),
+				"fixed",
+			);
+			await click('a[href="/goals"]');
+			await browser.waitFor(
+				`location.pathname === "/goals" && document.querySelector("h1")?.textContent === "目标与追踪"`,
+				5000,
+				"switched to goals view",
+			);
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), true);
+			assert.equal(await browser.evaluate(`document.querySelector(".topbar-nav, .back-link")`), null);
+
+			// Open sidebar on /goals: goals link highlighted, thread rows not highlighted, thread actions hidden, create-thread visible
+			await click("#thread-menu");
+			const goalsSidebar = await browser.evaluate<{
+				goalsCurrent: string | null;
+				memoryCurrent: string | null;
+				anyThreadCurrent: boolean;
+				actionsHidden: boolean;
+				createVisible: boolean;
+				mainBusy: boolean;
+			}>(`({
+				goalsCurrent: document.querySelector('a[href="/goals"]').getAttribute("aria-current"),
+				memoryCurrent: document.querySelector('.memory-link').getAttribute("aria-current"),
+				anyThreadCurrent: Boolean(document.querySelector('.thread-row[aria-current="true"]')),
+				actionsHidden: document.querySelector("#thread-actions").hidden,
+				createVisible: !document.querySelector("#create-thread").hidden,
+				mainBusy: document.querySelector('[data-thread-id="main"]').dataset.busy === "true",
+			})`);
+			assert.deepEqual(goalsSidebar, {
+				goalsCurrent: "page",
+				memoryCurrent: null,
+				anyThreadCurrent: false,
+				actionsHidden: true,
+				createVisible: true,
+				mainBusy: true,
+			});
+
+			// Switch to /memory via sidebar -> auto collapses
+			await click(".memory-link");
+			await browser.waitFor(
+				`location.pathname === "/memory" && document.querySelector("h1")?.textContent === "长期记忆" && Boolean(document.querySelector("#tab-raw"))`,
+				5000,
+				"switched to memory view",
+			);
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), true);
+
+			// Escape closes sidebar on desktop and restores focus to #thread-menu
+			await click("#thread-menu");
+			assert.equal(
+				await browser.evaluate(`document.querySelector(".memory-link").getAttribute("aria-current")`),
+				"page",
+			);
+			await browser.press("Escape");
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), true);
+			assert.equal(await browser.evaluate(`document.activeElement.id`), "thread-menu");
+
+			// Dirty raw memory edit intercepts SPA navigation via confirmation dialog
+			await click("#tab-raw");
+			await browser.waitFor(`Boolean(document.querySelector("#memory-draft"))`, 5000, "raw memory editor");
+			await browser.evaluate(`document.querySelector("#memory-draft").focus()`);
+			await browser.insertText("\n- 未保存草稿条目");
+			await click("#thread-menu");
+			await click('a[href="/goals"]');
+			await browser.waitFor(
+				`document.querySelector("#discard-switch-dialog")?.open === true`,
+				5000,
+				"discard leave confirmation dialog",
+			);
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), true);
+			assert.equal(await browser.evaluate(`location.pathname`), "/memory");
+			// Cancel keeps user on memory with draft intact
+			await browser.evaluate(
+				`document.querySelector("#discard-switch-dialog button.btn:not(.btn-danger-solid)").click()`,
+			);
+			await browser.waitFor(
+				`!document.querySelector("#discard-switch-dialog")?.open`,
+				5000,
+				"discard dialog cancelled",
+			);
+			assert.equal(await browser.evaluate(`location.pathname`), "/memory");
+			assert(await browser.evaluate(`document.querySelector("#memory-draft").value.includes("未保存草稿条目")`));
+
+			// Confirm discard when clicking main thread in sidebar -> returns to chat with draft & running reply intact
+			await click("#thread-menu");
+			await click('[data-thread-id="main"]');
+			await browser.waitFor(
+				`document.querySelector("#discard-switch-dialog")?.open === true`,
+				5000,
+				"discard dialog on thread switch",
+			);
+			await click("#confirm-discard-switch");
+			await browser.waitFor(
+				`location.pathname === "/" && !document.querySelector("#stop").hidden`,
+				5000,
+				"returned to live chat",
+			);
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), true);
+			assert.equal(await browser.evaluate(`document.querySelector("#message").value`), "跨页保活草稿");
+
+			worker.send("release main");
+			await browser.waitFor(`document.querySelector("#stop").hidden`, 5000, "main reply finished");
+
+			// Create a new side thread directly from /goals via sidebar
+			await click("#thread-menu");
+			await click('a[href="/goals"]');
+			await browser.waitFor(`location.pathname === "/goals"`, 5000, "back to goals");
+			await click("#thread-menu");
+			await click("#create-thread");
+			await browser.waitFor(`document.querySelector("#thread-dialog")?.open === true`, 5000, "create thread dialog");
+			await browser.insertText("目标页新建旁聊");
+			await click("#submit-dialog");
+			await browser.waitFor(
+				`location.pathname === "/" && document.querySelector("h1")?.textContent === "目标页新建旁聊"`,
+				5000,
+				"landed on new side thread from goals",
+			);
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), true);
+
+			// Direct deep link to /goals loads SPA with collapsed sidebar and live thread list
+			await browser.open(`${url}/goals`);
+			await browser.waitFor(
+				`location.pathname === "/goals" && document.querySelector("h1")?.textContent === "目标与追踪"`,
+				5000,
+				"deep link to /goals",
+			);
+			assert.equal(await browser.evaluate(`document.querySelector("#thread-panel").hidden`), true);
+			await click("#thread-menu");
+			await browser.waitFor(
+				`Array.from(document.querySelectorAll(".thread-row-title")).some((el) => el.textContent === "目标页新建旁聊")`,
+				5000,
+				"deep linked goals sidebar shows live side thread",
+			);
+			assert.deepEqual(browser.consoleErrors(), []);
+		},
+	);
 });
 
 async function threadRows(url: string) {

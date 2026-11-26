@@ -1,7 +1,6 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Modal } from "../shared/Modal.tsx";
 import { apiRequest } from "../shared/session.ts";
-import { Topbar } from "../shared/Topbar.tsx";
 import { EntryRow, GoalDetail, NotFound, TrackerDetail } from "./GoalViews.tsx";
 import {
 	type Activity,
@@ -26,6 +25,7 @@ function readRoute(): Route {
 }
 
 export function GoalsApp() {
+	const mainRef = useRef<HTMLElement>(null);
 	const [snapshot, setSnapshot] = useState<GoalsSnapshot | undefined>();
 	const [route, setRoute] = useState<Route>(readRoute);
 	const [filter, setFilter] = useState<"all" | "goals" | "trackers">("all");
@@ -83,7 +83,7 @@ export function GoalsApp() {
 	useEffect(() => {
 		const onHashChange = () => {
 			setRoute(readRoute());
-			window.scrollTo(0, 0);
+			mainRef.current?.closest(".page-scroll")?.scrollTo(0, 0);
 		};
 		window.addEventListener("hashchange", onHashChange);
 		return () => window.removeEventListener("hashchange", onHashChange);
@@ -177,9 +177,8 @@ export function GoalsApp() {
 	const selectedTracker = route.kind === "tracker" ? snapshot?.trackers.find(({ id }) => id === route.id) : undefined;
 
 	return (
-		<div className="app-shell goals-shell">
-			<Topbar current="goals" />
-			<main className="page-main goals-page" aria-label="目标与追踪" aria-busy={busy}>
+		<div className="goals-shell">
+			<main ref={mainRef} className="page-main goals-page" aria-label="目标与追踪" aria-busy={busy}>
 				{(status.text || showRetry) && (
 					<div className="status-bar" data-error={status.error ? "true" : undefined}>
 						<output id="goal-status" className="status-text">
@@ -202,12 +201,9 @@ export function GoalsApp() {
 				{snapshot && route.kind === "overview" && (
 					<>
 						<header className="collection-header">
-							<div>
-								<h1>目标与追踪</h1>
-								<p>
-									{activeGoals.length} 个进行中的目标 · {snapshot.trackers.length} 个追踪项
-								</p>
-							</div>
+							<p>
+								{activeGoals.length} 个进行中的目标 · {snapshot.trackers.length} 个追踪项
+							</p>
 						</header>
 
 						<fieldset className="collection-filters" aria-label="筛选条目类型">
