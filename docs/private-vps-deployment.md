@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261126-composer-has-fix-01` |
+| 当前发布 | `/opt/personal-assistant/releases/20261126-reply-metadata-01` |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -436,3 +436,11 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 切换前与停服后均确认 `assistant` 与 `lxy` 队列全部空闲；停服一致备份位于 `/var/backups/personal-assistant/output-files-20261126T042223Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
 - 上线后 `personal-assistant.service`、`personal-assistant-lxy.service` 与 `assistant-web.service` 均为 `active`，VPS 可用内存约 701 MiB、未使用 Swap。本机套接字 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；公网 HTTPS `/`、`/goals`、`/memory`、`/admin` 均返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/main/outputs/nonexistent`、`/assets/index-BTTX5Smu.js` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-attachment-direct-01`（若需同时撤回 Typst 环境变量可移除两处 `35-output-files.conf` 并 `systemctl daemon-reload`）后重启，不覆盖用户数据目录。
+
+## 35. 回复底部操作与模型、用时元信息上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-reply-metadata-01`，上一版 `/opt/personal-assistant/releases/20261126-output-files-01` 保留。按已确认 HTML Demo 将每条已完成回复的「复制回复」从头部右侧移至回复底部，缩小按钮并使用与页面背景一致的 `var(--paper)`；底部右侧依次显示当次实际使用的模型名称和回复用时，不显示思考强度。代码块复制按钮保留原有样式。用时从开始实际处理计算，不包含排队时间；模型名称与用时随请求持久化，刷新、重启或后续切换默认模型均不改变历史记录。旧回复没有元数据时仅显示复制按钮。
+- `requests` 表在各自会话首次打开时增量追加可空 `duration_ms` 与 `model_name` 列，继续保持空闲旁聊懒加载。本地 `npm run check`、`npm run build:web` 通过；全部测试文件合计 169 项，167 项通过、2 项预期跳过（本机未安装 Typst 与 macOS Bubblewrap），其中 47 项在完整套件出现时序挂起后单独复跑全部通过。新增模型和用时重启持久化、底部位置、显示顺序、格式化及代码块样式回归检查。
+- 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（2 个队列）全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/reply-metadata-20261126T052257Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active` 且按各自非 root 账号运行，近 5 分钟无错误日志，VPS 可用内存约 598 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；主账号、次账号及一个按需打开旁聊的队列迁移检查通过，隔离临时目录的模型和用时重启持久化探针通过。首页引用 `index-B9dliq32.js` 与 `index-DfrIIMAN.css`；公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、`/assets/index-B9dliq32.js` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-output-files-01` 后重启，不覆盖用户数据目录。新增列可空且旧版忽略这些列，无需还原数据库。

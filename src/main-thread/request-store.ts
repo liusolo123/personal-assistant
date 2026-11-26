@@ -13,6 +13,8 @@ export type RequestRow = {
 	requestId: string;
 	receivedAt: number;
 	status: RequestStatus;
+	durationMs: number | null;
+	modelName: string | null;
 	text: string | null;
 	errorCode: RequestErrorCode | null;
 	errorSummary: string | null;
@@ -23,7 +25,7 @@ export type QueuedRequest = RequestRow & { text: string; history?: HistoryReques
 export type InsertRow = { insertId: string; requestId: string; text: string };
 
 const columns =
-	"seq, request_id AS requestId, received_at AS receivedAt, status, text, error_code AS errorCode, error_summary AS errorSummary";
+	"seq, request_id AS requestId, received_at AS receivedAt, status, duration_ms AS durationMs, model_name AS modelName, text, error_code AS errorCode, error_summary AS errorSummary";
 const insertColumns = "insert_id AS insertId, request_id AS requestId, text";
 
 /** Cheaply checks whether a thread queue has unfinished work without acquiring its writer lock or opening Pi. */
@@ -269,10 +271,20 @@ export class RequestStore {
 		requestId: string,
 		status: "completed" | "interrupted" | "failed",
 		error?: { code: RequestErrorCode; summary: string },
+		metadata?: { durationMs: number; modelName: string | null },
 	): void {
 		this.#db
-			.prepare("UPDATE requests SET status = ?, error_code = ?, error_summary = ? WHERE request_id = ?")
-			.run(status, error?.code ?? null, error?.summary ?? null, requestId);
+			.prepare(
+				"UPDATE requests SET status = ?, error_code = ?, error_summary = ?, duration_ms = ?, model_name = ? WHERE request_id = ?",
+			)
+			.run(
+				status,
+				error?.code ?? null,
+				error?.summary ?? null,
+				metadata?.durationMs ?? null,
+				metadata?.modelName ?? null,
+				requestId,
+			);
 	}
 
 	close(): void {
@@ -323,6 +335,12 @@ function openQueue(path: string): DatabaseSync {
 		}
 		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'error_summary'").get()) {
 			db.exec("ALTER TABLE requests ADD COLUMN error_summary TEXT");
+		}
+		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'duration_ms'").get()) {
+			db.exec("ALTER TABLE requests ADD COLUMN duration_ms INTEGER");
+		}
+		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'model_name'").get()) {
+			db.exec("ALTER TABLE requests ADD COLUMN model_name TEXT");
 		}
 		if (!db.prepare("SELECT 1 FROM pragma_table_info('main_thread') WHERE name = 'model_key'").get()) {
 			db.exec("ALTER TABLE main_thread ADD COLUMN model_key TEXT");

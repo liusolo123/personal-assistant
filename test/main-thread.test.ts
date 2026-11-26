@@ -20,6 +20,8 @@ type Snapshot = {
 		requestId: string;
 		receivedAt: number;
 		status: string;
+		durationMs?: number;
+		modelName?: string;
 		errorCode?: string;
 		errorSummary?: string;
 		user: { id: string | null; text: string };
@@ -93,6 +95,9 @@ describe("main thread process recovery", () => {
 				["same text", "same text", "same text"],
 			);
 			const [first, second, third] = after.requests;
+			assert(second.durationMs !== undefined);
+			assert(second.durationMs >= 0);
+			assert(second.modelName);
 			assert.equal(first.user.id !== null, userWritten);
 			assert.deepEqual(
 				first.replies.filter((reply) => reply.text).map((reply) => reply.text),

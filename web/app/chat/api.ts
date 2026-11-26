@@ -48,6 +48,12 @@ export function formatFileSize(bytes: number): string {
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
+export function formatDuration(milliseconds: number): string {
+	if (milliseconds < 60_000) return `用时 ${(milliseconds / 1000).toFixed(1)} 秒`;
+	const seconds = Math.round(milliseconds / 1000);
+	return `用时 ${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`;
+}
+
 function pendingKey(threadId: string): string {
 	const token = sessionToken();
 	if (token) return `main-chat-pending:${token}:${threadId}`;

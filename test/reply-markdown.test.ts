@@ -134,7 +134,7 @@ test(
 		);
 		const liveHtml = await browser.evaluate(`document.querySelector('.turn:last-child .reply-markdown').innerHTML`);
 		delta("尚未提交的草稿");
-		main = request("live", "completed", complete);
+		main = request("live", "completed", complete, 68_400);
 		draft = "";
 		event(mainStream(), "request", main);
 		await browser.waitFor(
@@ -155,6 +155,44 @@ test(
 		assert.equal(
 			await browser.evaluate(`document.querySelector('.turn:last-child .reply-markdown').innerHTML`),
 			liveHtml,
+		);
+		assert.equal(await browser.evaluate(`document.querySelector('.turn:last-child .reply-head .copy-btn')`), null);
+		assert.equal(
+			await browser.evaluate(`document.querySelector('.turn:last-child .reply-model').textContent`),
+			"DeepSeek V4.1 Flash",
+		);
+		assert.equal(
+			await browser.evaluate(`document.querySelector('.turn:last-child .reply-duration').textContent`),
+			"用时 1 分 08 秒",
+		);
+		assert.equal(
+			await browser.evaluate(`(() => {
+				const turn = document.querySelector('.turn:last-child');
+				return turn.querySelector('.reply-text').getBoundingClientRect().bottom <= turn.querySelector('.reply-footer > .copy-btn').getBoundingClientRect().top;
+			})()`),
+			true,
+		);
+		assert.equal(
+			await browser.evaluate(`(() => {
+				const turn = document.querySelector('.turn:last-child');
+				return turn.querySelector('.reply-model').getBoundingClientRect().right <= turn.querySelector('.reply-duration').getBoundingClientRect().left;
+			})()`),
+			true,
+		);
+		assert.equal(
+			await browser.evaluate(
+				`getComputedStyle(document.querySelector('.turn:last-child .reply-footer > .copy-btn')).backgroundColor === getComputedStyle(document.querySelector('#conversation')).backgroundColor`,
+			),
+			true,
+		);
+		assert.deepEqual(
+			await browser.evaluate(`[
+				getComputedStyle(document.querySelector('.code-copy-btn')).minHeight,
+				getComputedStyle(document.querySelector('.code-copy-btn')).borderTopWidth,
+				getComputedStyle(document.querySelector('.reply-footer > .copy-btn')).minHeight,
+				getComputedStyle(document.querySelector('.reply-footer > .copy-btn')).borderTopWidth,
+			]`),
+			["32px", "1px", "26px", "0px"],
 		);
 		await browser.setViewport(1280, 900);
 		const [tables, codeScrolls, pageFits] = await layout();
@@ -177,11 +215,12 @@ test(
 	},
 );
 
-function request(id: string, status: string, text = "") {
+function request(id: string, status: string, text = "", durationMs = 1840) {
 	return {
 		requestId: id,
 		receivedAt: Date.now(),
 		status,
+		...(status === "completed" ? { modelName: "DeepSeek V4.1 Flash", durationMs } : {}),
 		user: { text: "## 用户消息仍为原文" },
 		replies: text ? [{ id: `${id}-reply`, text }] : [],
 	};

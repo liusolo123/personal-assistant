@@ -55,6 +55,8 @@ export type ChatRequest = {
 	requestId: string;
 	status: RequestStatus;
 	receivedAt: number;
+	durationMs?: number;
+	modelName?: string;
 	errorCode?: string;
 	errorSummary?: string;
 	user: { id?: string | null; text: string };

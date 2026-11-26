@@ -1,5 +1,13 @@
 import { memo, type RefObject, useState } from "react";
-import { attachmentUrl, formatFileSize, outputUrl, ruleLabels, statusLabels, timeFormat } from "./api.ts";
+import {
+	attachmentUrl,
+	formatDuration,
+	formatFileSize,
+	outputUrl,
+	ruleLabels,
+	statusLabels,
+	timeFormat,
+} from "./api.ts";
 import { MarkdownBlock } from "./MarkdownBlock.tsx";
 import type {
 	ChatRequest,
@@ -294,11 +302,6 @@ const TurnItem = memo(function TurnItem({
 			<div className="reply" hidden={!hasReplyContent}>
 				<div className="reply-head">
 					<p className="meta">助理</p>
-					{req.status === "completed" && fullReplyText && (
-						<button type="button" className="copy-btn" onClick={() => onCopyReply(req.requestId, fullReplyText)}>
-							{copied ? "已复制" : "复制回复"}
-						</button>
-					)}
 				</div>
 				<div className="reply-text">
 					{Array.from({ length: req.replies.length + 1 }, (_, index) => {
@@ -377,6 +380,32 @@ const TurnItem = memo(function TurnItem({
 						<span className="reply-activity-dot" aria-hidden="true" />
 						<span>{activityLabel ? `${activityLabel}…` : "正在思考…"}</span>
 					</output>
+				)}
+				{req.status === "completed" && (fullReplyText || req.modelName || req.durationMs !== undefined) && (
+					<div className="reply-footer">
+						{fullReplyText && (
+							<button
+								type="button"
+								className="copy-btn"
+								aria-label="复制这条助理回复"
+								onClick={() => onCopyReply(req.requestId, fullReplyText)}
+							>
+								{copied ? "已复制" : "复制回复"}
+							</button>
+						)}
+						{(req.modelName || req.durationMs !== undefined) && (
+							<div className="reply-meta">
+								{req.modelName && (
+									<span className="reply-model" title={req.modelName}>
+										{req.modelName}
+									</span>
+								)}
+								{req.durationMs !== undefined && (
+									<span className="reply-duration">{formatDuration(req.durationMs)}</span>
+								)}
+							</div>
+						)}
+					</div>
 				)}
 			</div>
 

@@ -665,6 +665,15 @@ body,
 	color: var(--ink);
 }
 
+.reply-footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	min-height: 28px;
+	margin-top: 2px;
+}
+
 .copy-btn {
 	min-height: 32px;
 	padding: 0 10px;
@@ -674,6 +683,40 @@ body,
 	color: var(--muted);
 	font-size: 0.75rem;
 	font-weight: 600;
+}
+
+.reply-footer > .copy-btn {
+	flex: none;
+	min-height: 26px;
+	padding: 0 7px;
+	border: 0;
+	border-radius: 6px;
+	background: var(--paper);
+	font-weight: 500;
+	line-height: 1.5;
+}
+
+.reply-meta {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 10px;
+	min-width: 0;
+	color: var(--muted);
+	font-size: 0.75rem;
+}
+
+.reply-model {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.reply-duration {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
 }
 
 .reply-markdown {

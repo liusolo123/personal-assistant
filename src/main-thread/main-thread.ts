@@ -577,6 +577,9 @@ export class MainThread {
 
 	async #execute(row: QueuedRequest): Promise<void> {
 		const { requestId } = row;
+		const now = this.#options.now ?? Date.now;
+		const startedAt = now();
+		let modelName: string | null = null;
 		const searchGrant = this.#searchGrants.get(requestId);
 		this.#searchGrants.delete(requestId);
 		this.#store.start(requestId);
@@ -625,6 +628,7 @@ export class MainThread {
 				if (!resolved.model || !resolved.piModel) {
 					outcome = { result: "failed", handedOff: false, error: new Error("no model selected") };
 				} else {
+					modelName = resolved.model.displayName;
 					releaseProvider = this.#options.modelPolicy.acquireProvider(resolved.model.providerId);
 					await this.#session.setModel(resolved.piModel);
 					this.#session.setThinkingLevel(resolved.selection.effectiveThinkingLevel);
@@ -634,6 +638,7 @@ export class MainThread {
 					outcome = await this.#runInput(active, row, running, startId, files);
 				}
 			} else {
+				modelName = this.#session.model?.name ?? null;
 				outcome = await this.#runInput(active, row, running, startId, files);
 			}
 		} finally {
@@ -670,12 +675,20 @@ export class MainThread {
 				rawError,
 			);
 		}
-		this.#store.finish(requestId, status, failure);
+		const durationMs = Math.max(0, Math.round(now() - startedAt));
+		this.#store.finish(requestId, status, failure, { durationMs, modelName });
 		this.#active = undefined;
 		this.#publish({
 			type: "request",
 			data: this.#visible(
-				{ ...row, status, errorCode: failure?.code ?? null, errorSummary: failure?.summary ?? null },
+				{
+					...row,
+					status,
+					durationMs,
+					modelName,
+					errorCode: failure?.code ?? null,
+					errorSummary: failure?.summary ?? null,
+				},
 				turn,
 			),
 		});
@@ -1060,7 +1073,7 @@ function toolActivityLabel(toolName: string): string {
 }
 
 function visibleRequest(
-	{ seq, requestId, receivedAt, status, text, errorCode, errorSummary }: RequestRow,
+	{ seq, requestId, receivedAt, status, durationMs, modelName, text, errorCode, errorSummary }: RequestRow,
 	turn: Turn | undefined,
 	inserts: InsertRow[],
 	attachments: Attachment[],
@@ -1072,6 +1085,8 @@ function visibleRequest(
 		requestId,
 		receivedAt,
 		status,
+		...(durationMs !== null ? { durationMs } : {}),
+		...(modelName ? { modelName } : {}),
 		...(errorCode && errorSummary ? { errorCode, errorSummary } : {}),
 		user: user ? { id: user.id, text: messageText(user.message.content) } : { id: null, text },
 		...(attachments.length ? { attachments } : {}),
