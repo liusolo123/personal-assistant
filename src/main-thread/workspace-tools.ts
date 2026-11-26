@@ -149,7 +149,6 @@ function invoke(
 			cwd,
 			"--",
 			"/usr/bin/prlimit",
-			"--as=536870912:536870912",
 			"--fsize=67108864:67108864",
 			"--nproc=64:64",
 			"--",

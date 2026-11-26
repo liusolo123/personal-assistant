@@ -83,7 +83,6 @@ test("Pi tools execute in a private conversation workspace", { skip: !existsSync
 	assert.equal((await invoke("read", { path })).isError, true);
 });
 
-// Also proves the Node runner starts under the 512MB address-space cap (ADR 0028).
 test("bash gets the widened time and file limits", { skip: !existsSync("/usr/bin/bwrap") }, async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "assistant-workspace-limits-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));

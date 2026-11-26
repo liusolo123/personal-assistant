@@ -6,9 +6,9 @@
 
 首版只负责落盘，不自动解析下载的 PDF 或图片；公网 PDF 解析作为独立能力项后续决策。工作区磁盘总量配额仍是已知缺口，本次不处理。
 
-沙箱资源上限同步调整：`bash` 外层超时从 30 秒放宽到 120 秒（`read`/`edit`/`write` 保持 30 秒），单文件上限从 16MB 放宽到 64MB（超过 15MiB 发布上限的文件只能当中间产物），进程数上限保持 64，新增 512MB 地址空间上限（`prlimit --as`）——此前沙箱进程没有任何内存限制，在 1.6GB 内存的 VPS 上是风险缺口。
+沙箱资源上限同步调整：`bash` 外层超时从 30 秒放宽到 120 秒（`read`/`edit`/`write` 保持 30 秒），单文件上限从 16MB 放宽到 64MB（超过 15MiB 发布上限的文件只能当中间产物），进程数上限保持 64。原计划新增 512MB 地址空间上限（`prlimit --as`）以补内存缺口，但 2026-11-26 上线前在 VPS 实测：`prlimit --as=536870912 -- node -e ...` 在 V8 `SegmentedTable::InitializeTable` 处直接 OOM，Node 无法启动。`RLIMIT_AS` 计入 V8 的虚拟地址预留（cage 通常为 4GB 级），不适合作为 Node 进程的内存上限，因此不设置 `--as`，保留 fsize 与 nproc；沙箱进程的物理内存继续由内核 OOM 与 2GB Swap 兜底，真正的物理内存限制留待 cgroup 方案单独决策。
 
 ## Consequences
 
-- `RLIMIT_AS` 计入虚拟地址预留，V8/Node 运行时的地址空间需求可能使 512MB 偏紧；macOS 开发机无法运行 Bubblewrap，该上限及超时调整必须在 Linux 环境验证工作区工具可用后才能发布，必要时上调数值。
+- 本次上线不包含地址空间上限；若后续需要物理内存限制，应使用 cgroup（如 `systemd-run --scope -p MemoryMax=`）而不是 `RLIMIT_AS`，并在 Linux 上验证。
 - `fetch_url` 仅在启用工作区且配置搜索时注册；测试通过可注入的 DNS 解析与本地 HTTP 服务覆盖公网校验、重定向、截断与授权，不真实联网。
