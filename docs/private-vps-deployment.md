@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261126-goals-management-01` |
+| 当前发布 | `/opt/personal-assistant/releases/20261126-composer-has-fix-01` |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -379,3 +379,11 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（1 个队列）全部空闲；停服备份位于 `/var/backups/personal-assistant/goals-management-20261125T163407Z/`（双账号归档、`previous-release` 与 `state.sha256` 均已校验，排除 `pi/` 与 `web-auth.db*`）。
 - 上线后 3 个服务均为 `active`，双账号本机快照正常且队列空闲；公网 `/`、`/goals`、`/memory` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/goals`、`/api/memory`、新版 `/assets/goals-CGRXsi_2.js` 与 `/pi/auth.json` 均返回 `401`。本机对不存在目标调用编辑路由返回 `404`，未向生产会话、目标或训练记录写入测试数据；近 3 分钟无错误日志。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-search-auth-fix-01` 后重启，不覆盖数据目录。回退会移除新版目标管理界面及目标编辑接口，但保留共享入口搜索授权修复。
+
+## 28. 聊天输入框移动端换行兼容修复上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-composer-has-fix-01`，上一版 `/opt/personal-assistant/releases/20261126-goals-management-01` 保留。针对部分低版本移动浏览器内核不支持 CSS `:has()` 导致回复态下操作区与输入框同行挤压的问题，在 [Composer.tsx](../web/app/chat/Composer.tsx) 与 [MessageList.tsx](../web/app/chat/MessageList.tsx) 改用显式 `data-stacked="true"` 与 `data-empty="true"` 属性控制布局，并移除 [chat.css](../web/app/chat/chat.css) 中全部 3 处 `:has()` 选择器。后端、依赖、数据格式、systemd、Nginx、登录及模型配置均未改动。
+- 本地 `npm run build:web`、`npm run check`（122 个文件无警告）及完整 `npm test`（157 项中 156 项通过、0 项失败、macOS 环境预期跳过 Bubblewrap 用例 1 项，含新增 `390x844` 窄屏回复态输入框几何回归用例）全部通过。
+- 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（1 个队列）全部空闲（`busy = 0`）；停服备份位于 `/var/backups/personal-assistant/composer-has-fix-20261126T010955Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 `personal-assistant.service`、`personal-assistant-lxy.service` 与 `assistant-web.service` 均为 `active` 且按各自非 root 账号运行，近 2 分钟无错误日志；本机套接字 `/api/main` 返回 `200`（`assistant` 首页窗口 30 条 / `hasMore: true`，`lxy` 1 条 / `hasMore: false`），页面引用新版 `index-CZkic3wn.js` 与 `index-DBmVN-Q3.css`（`0` 处 `:has(`）；公网 HTTPS `/`、`/goals`、`/memory` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/goals`、`/api/memory`、`/assets/index-CZkic3wn.js`、`/assets/index-DBmVN-Q3.css` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-goals-management-01` 后重启，不覆盖数据目录。
