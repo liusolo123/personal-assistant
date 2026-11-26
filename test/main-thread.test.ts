@@ -1683,6 +1683,77 @@ describe("chat attachments", () => {
 			assert.deepEqual(browser.consoleErrors(), []);
 		},
 	);
+
+	test(
+		"narrow chat stacks composer controls below full-width input during an active reply",
+		{ skip: !CHROMIUM, timeout: 25_000 },
+		async (t) => {
+			const dir = await dataDir(t);
+			const worker = launch(t, dir, undefined, sideFixture);
+			const url = await worker.url();
+			const browser = await Browser.start();
+			t.after(() => browser.close());
+			await browser.setViewport(390, 844);
+			await browser.open(url);
+			await browser.waitFor(
+				`document.querySelector(".history")?.dataset.empty === "true" && !document.querySelector("#composer")?.dataset.stacked`,
+				5000,
+				"idle empty narrow composer",
+			);
+
+			await postSide(url, "main", "messages", { requestId: "narrow-hold", text: "hold reply" }, 202);
+			await worker.output(/holding main/);
+			await browser.waitFor(
+				`!document.querySelector("#stop").hidden && !document.querySelector("#insert").hidden`,
+				5000,
+				"active reply controls visible",
+			);
+
+			const layout = await browser.evaluate<{
+				stacked: string | null;
+				empty: string | null;
+				composerWidth: number;
+				messageWidth: number;
+				messageBottom: number;
+				actionsTop: number;
+			}>(`(() => {
+				const history = document.querySelector(".history");
+				const composer = document.querySelector("#composer");
+				const message = document.querySelector("#message");
+				const actions = document.querySelector("#composer > .actions");
+				const cRect = composer.getBoundingClientRect();
+				const mRect = message.getBoundingClientRect();
+				const aRect = actions.getBoundingClientRect();
+				return {
+					stacked: composer.dataset.stacked ?? null,
+					empty: history.dataset.empty ?? null,
+					composerWidth: cRect.width,
+					messageWidth: mRect.width,
+					messageBottom: mRect.bottom,
+					actionsTop: aRect.top,
+				};
+			})()`);
+
+			assert.equal(layout.stacked, "true");
+			assert.equal(layout.empty, null);
+			assert.ok(
+				layout.messageWidth >= layout.composerWidth - 24,
+				`expected full-width input (${layout.messageWidth} vs ${layout.composerWidth})`,
+			);
+			assert.ok(
+				layout.messageBottom <= layout.actionsTop,
+				`expected input above actions (${layout.messageBottom} vs ${layout.actionsTop})`,
+			);
+
+			worker.send("release main");
+			await browser.waitFor(
+				`document.querySelector("#stop").hidden && !document.querySelector("#composer")?.dataset.stacked`,
+				5000,
+				"composer returned to idle layout",
+			);
+			assert.deepEqual(browser.consoleErrors(), []);
+		},
+	);
 });
 
 async function threadRows(url: string) {

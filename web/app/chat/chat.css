@@ -345,7 +345,7 @@ body,
 	padding-block: 22px;
 }
 
-.history:has(.empty:not([hidden])) {
+.history[data-empty="true"] {
 	align-content: center;
 }
 
@@ -897,7 +897,7 @@ body,
 		var(--elevation);
 }
 
-#composer:has(#insert:not([hidden]), #stop:not([hidden])) {
+#composer[data-stacked="true"] {
 	grid-template-columns: minmax(0, 1fr);
 }
 
@@ -937,7 +937,7 @@ body,
 	grid-row: 1;
 }
 
-#composer:has(#insert:not([hidden]), #stop:not([hidden])) > .actions {
+#composer[data-stacked="true"] > .actions {
 	grid-row: auto;
 }
 

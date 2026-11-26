@@ -63,8 +63,9 @@ export function MessageList({
 	onDecideProposal,
 	onRetryPending,
 }: MessageListProps) {
+	const isEmpty = ready && requests.length === 0 && !pending;
 	return (
-		<div className="history">
+		<div className="history" data-empty={isEmpty ? "true" : undefined}>
 			{hasMore && (
 				<div className="history-more">
 					<button
@@ -79,7 +80,7 @@ export function MessageList({
 					{olderError && <output className="notice">{olderError}</output>}
 				</div>
 			)}
-			<div id="empty" className="empty" hidden={!ready || requests.length > 0 || Boolean(pending)}>
+			<div id="empty" className="empty" hidden={!isEmpty}>
 				<h2>开始对话</h2>
 				<p>随时发消息、粘贴截图或拖拽文档，记录运动与想法。</p>
 			</div>

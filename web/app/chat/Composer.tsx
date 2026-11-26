@@ -115,7 +115,12 @@ export function Composer({
 					</button>
 				</div>
 
-				<form id="composer" hidden={archived} onSubmit={onSubmit}>
+				<form
+					id="composer"
+					hidden={archived}
+					data-stacked={insertionTarget !== null || Boolean(activeId) ? "true" : undefined}
+					onSubmit={onSubmit}
+				>
 					<label className="sr-only" htmlFor="message">
 						消息
 					</label>
