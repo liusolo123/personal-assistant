@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261126-thread-row-actions-01` |
+| 当前发布 | `/opt/personal-assistant/releases/20261126-tool-access-widening-01` |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -453,3 +453,12 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（2 个队列）全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/thread-row-actions-20261126T061613Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
 - 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active` 且按各自非 root 账号运行，近 5 分钟无错误日志，VPS 可用内存约 600 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；首页引用包含行内操作样式与逻辑的 `index-CVqnsIlk.js` 与 `index-BPdZuqSd.css`。公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、新版 JS/CSS 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-reply-metadata-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
+
+## 37. 搜索权限放宽、公开文件下载与沙箱上限上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-tool-access-widening-01`，上一版 `/opt/personal-assistant/releases/20261126-thread-row-actions-01` 保留。按 [ADR 0027](adr/0027-search-access-scope-and-budget.md) 取消搜索对带附件消息、附件回读与跨会话查阅（含纯文本查阅独立会话）的封锁，预算上调为每条消息 6 条查询 / 4 页正文 / 1 次垂类目录，失败锁存仅限鉴权、额度与限流，新增「不掌握或不确定的外部事实先搜索再回答」引导及附件/跨会话公开关键词提示；按 [ADR 0028](adr/0028-public-file-download-and-sandbox-limits.md) 新增 `fetch_url` 公开文件下载工具（宿主直连、DNS 全地址公网校验、连接固定已校验地址、重定向逐跳校验、20MB 截断、每消息 2 次、30 秒），沙箱 `bash` 超时 120 秒、单文件上限 64MB。原计划的 512MB 地址空间上限经 VPS 实测会使 V8 在启动时 OOM，已取消并记录于 ADR 0028。未改动前端、依赖、systemd、Nginx、登录或模型配置。
+- 本地 `npm run check`（133 个文件零警告）与完整 `CHROMIUM_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm test`（181 项中 178 项通过、0 项失败、3 项 macOS 环境预期跳过）通过；新增 [search-scope.test.ts](../test/search-scope.test.ts)（5 个附件与跨会话搜索场景）、[fetch-url.test.ts](../test/fetch-url.test.ts)（5 项）与沙箱上限用例，按新预算与失败语义更新 [web-search.test.ts](../test/web-search.test.ts)。
+- 切换前与停服后均确认 `assistant` 与 `lxy` 队列全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/tool-access-widening-20261126T062602Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线前在 VPS 用新 release 直接调用 `workspaceTools` 的 `bash` 探针返回 `probe-ok`，确认沙箱在新上限下可用；同环境 `prlimit --as=512MB` 的 Node 启动测试在 `SegmentedTable::InitializeTable` 处 OOM，据此取消该上限，保留 fsize、nproc 与 bash 超时调整。
+- 上线后 `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service` 均为 `active` 且按各自非 root 账号运行，近 3 分钟无错误日志，VPS 可用内存约 585 MiB。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、`/assets/index-CVqnsIlk.js`、`/assets/index-BPdZuqSd.css` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-thread-row-actions-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
