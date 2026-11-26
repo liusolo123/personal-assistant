@@ -294,8 +294,16 @@ test(
 			codeText: string;
 			hasJsHref: boolean;
 			fullText: string;
+			vlistAppliedCount: number;
+			blockClipping: boolean[];
+			blockHeights: number[];
 		}>(`(() => {
 			const root = document.querySelector('.reply-markdown');
+			const vlists = [...root.querySelectorAll('.katex .vlist')];
+			const vlistAppliedCount = vlists.filter(el => parseFloat(getComputedStyle(el).height) > 0).length;
+			const scrolls = [...root.querySelectorAll('.math-scroll')];
+			const blockClipping = scrolls.map(el => el.scrollHeight > el.clientHeight + 2);
+			const blockHeights = scrolls.map(el => Math.round(el.getBoundingClientRect().height));
 			return {
 				katexCount: root.querySelectorAll('.katex').length,
 				blockCount: root.querySelectorAll('.math-scroll .katex-display').length,
@@ -303,6 +311,9 @@ test(
 				codeText: root.querySelector('code')?.textContent ?? '',
 				hasJsHref: [...root.querySelectorAll('a')].some(a => a.getAttribute('href')?.startsWith('javascript:')),
 				fullText: root.textContent ?? '',
+				vlistAppliedCount,
+				blockClipping,
+				blockHeights,
 			};
 		})()`);
 
@@ -311,6 +322,13 @@ test(
 		// 2 inline ($...$ and \(...\)) + 2 block ($$...$$ and \[...\]) + 1 safe fallback/error katex for \href
 		assert.ok(stats.katexCount >= 4);
 		assert.equal(stats.blockCount, 2);
+		// Inline KaTeX styles must not be stripped by CSP: .vlist elements have real computed height and blocks are not clipped
+		assert.ok(stats.vlistAppliedCount >= 4, `expected KaTeX vlist styles to apply, got ${stats.vlistAppliedCount}`);
+		assert.deepEqual(stats.blockClipping, [false, false]);
+		assert.ok(
+			stats.blockHeights.every((h) => h >= 40),
+			`expected full block math heights >= 40px, got ${JSON.stringify(stats.blockHeights)}`,
+		);
 		// Code span `$HOME` stays literal code
 		assert.equal(stats.codeText, "$HOME");
 		// Currency & unclosed trailing math stay readable plain text

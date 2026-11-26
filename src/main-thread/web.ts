@@ -64,7 +64,7 @@ function serveAsset(response: ServerResponse, status: number, type: string, body
 		"Cache-Control": response.hasHeader("Cache-Control") ? "no-store" : "no-cache",
 		"X-Content-Type-Options": "nosniff",
 		"Content-Security-Policy":
-			"default-src 'self'; object-src 'none'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+			"default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 	});
 	response.end(body);
 }
