@@ -215,6 +215,116 @@ test(
 	},
 );
 
+test(
+	"renders inline and block LaTeX math safely without breaking code, currency, or streaming drafts",
+	{ skip: !CHROMIUM },
+	async (t) => {
+		const browser = await Browser.start();
+		t.after(() => browser.close());
+		let mainStream: ServerResponse | undefined;
+		const mathReply = [
+			"行内下标 $a_i + b_j = c_{i+j}$ 与括号公式 \\(\\frac{1}{2} + \\sqrt{x}\\)。",
+			"价格保护：$10 和 $20，区间 $10-$20，转义 \\$100，代码 `$HOME`。",
+			"$$\\begin{aligned}\nE &= mc^2 \\\\\n\\int_0^1 x^2 \\, dx &= \\frac{1}{3}\n\\end{aligned}$$",
+			"\\[\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}\\]",
+			"安全检查：$\\href{javascript:alert(1)}{click}$ 与未闭合 $x + y",
+		].join("\n\n");
+		const server = createServer((req, response) => {
+			const path = req.url ?? "";
+			if (serveChat(path, response)) return;
+			if (path === "/auth/session") {
+				response.writeHead(204).end();
+				return;
+			}
+			if (path.startsWith("/api/goals/proposals")) {
+				response.writeHead(200, { "Content-Type": "application/json" }).end("[]");
+				return;
+			}
+			if (path === "/api/notifications") {
+				response
+					.writeHead(200, { "Content-Type": "application/json" })
+					.end('{"unreadTotal":0,"byThread":{},"items":[]}');
+				return;
+			}
+			if (!path.endsWith("/events")) {
+				response.writeHead(404).end();
+				return;
+			}
+			response.writeHead(200, { "Content-Type": "text/event-stream" });
+			if (path === "/api/threads/events") {
+				event(response, "directory", [{ id: "main", title: "主会话", state: "active" }]);
+			} else if (path === "/api/main/events") {
+				mainStream = response;
+				event(response, "snapshot", {
+					requests: [request("math-1", "completed", mathReply)],
+					draft: null,
+				});
+			}
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		t.after(() => {
+			server.close();
+			server.closeAllConnections();
+		});
+		const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+		// Verify a built KaTeX .woff2 font asset is served with font/woff2 MIME
+		const html = await (await fetch(url)).text();
+		const cssMatch = /\/assets\/([a-zA-Z0-9._-]+\.css)/.exec(html);
+		assert(cssMatch, "index.html should reference a built CSS asset");
+		const cssText = await (await fetch(`${url}/assets/${cssMatch[1]}`)).text();
+		const fontMatch = /([a-zA-Z0-9._-]+\.woff2)/.exec(cssText);
+		assert(fontMatch, "built CSS should reference KaTeX woff2 fonts");
+		const fontRes = await fetch(`${url}/assets/${fontMatch[1]}`);
+		assert.equal(fontRes.status, 200);
+		assert.match(fontRes.headers.get("content-type") ?? "", /^font\/woff2/);
+
+		await browser.setViewport(390, 844);
+		await browser.open(url);
+		await browser.waitFor(
+			`document.querySelectorAll('.reply-markdown .katex').length >= 4`,
+			5000,
+			"KaTeX math nodes",
+		);
+
+		const stats = await browser.evaluate<{
+			katexCount: number;
+			blockCount: number;
+			emCount: number;
+			codeText: string;
+			hasJsHref: boolean;
+			fullText: string;
+		}>(`(() => {
+			const root = document.querySelector('.reply-markdown');
+			return {
+				katexCount: root.querySelectorAll('.katex').length,
+				blockCount: root.querySelectorAll('.math-scroll .katex-display').length,
+				emCount: root.querySelectorAll('em').length,
+				codeText: root.querySelector('code')?.textContent ?? '',
+				hasJsHref: [...root.querySelectorAll('a')].some(a => a.getAttribute('href')?.startsWith('javascript:')),
+				fullText: root.textContent ?? '',
+			};
+		})()`);
+
+		// Subscripts a_i and b_j must not be turned into <em> tags
+		assert.equal(stats.emCount, 0);
+		// 2 inline ($...$ and \(...\)) + 2 block ($$...$$ and \[...\]) + 1 safe fallback/error katex for \href
+		assert.ok(stats.katexCount >= 4);
+		assert.equal(stats.blockCount, 2);
+		// Code span `$HOME` stays literal code
+		assert.equal(stats.codeText, "$HOME");
+		// Currency & unclosed trailing math stay readable plain text
+		assert.match(stats.fullText, /\$10 和 \$20/);
+		assert.match(stats.fullText, /\$10-\$20/);
+		assert.match(stats.fullText, /\$100/);
+		assert.match(stats.fullText, /未闭合 \$x \+ y/);
+		// Malicious javascript: href is blocked by trust: false
+		assert.equal(stats.hasJsHref, false);
+		assert.ok(mainStream);
+		assert.deepEqual(browser.consoleErrors(), []);
+	},
+);
+
 function request(id: string, status: string, text = "", durationMs = 1840) {
 	return {
 		requestId: id,

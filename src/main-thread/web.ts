@@ -12,14 +12,21 @@ const assets = new Map([
 	["/admin", { name: "dist/index.html", type: "text/html" }],
 ]);
 
-const builtAsset = /^\/assets\/([a-zA-Z0-9._-]+\.(js|css))$/;
+const builtAsset = /^\/assets\/([a-zA-Z0-9._-]+\.(js|css|woff2|woff|ttf))$/;
+const builtAssetTypes: Record<string, string> = {
+	js: "text/javascript",
+	css: "text/css",
+	woff2: "font/woff2",
+	woff: "font/woff",
+	ttf: "font/ttf",
+};
 
 export function serveChat(path: string, response: ServerResponse, binding?: string): boolean {
 	const built = builtAsset.exec(path);
 	if (built) {
 		const file = new URL(`../../web/main-chat/dist/assets/${built[1]}`, import.meta.url);
 		if (!existsSync(file)) return false;
-		serveAsset(response, 200, built[2] === "js" ? "text/javascript" : "text/css", readFileSync(file));
+		serveAsset(response, 200, builtAssetTypes[built[2]] ?? "application/octet-stream", readFileSync(file));
 		return true;
 	}
 	const asset = assets.get(path);

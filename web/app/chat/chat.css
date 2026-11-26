@@ -1745,3 +1745,19 @@ body,
 	background: #dc2626;
 	pointer-events: none;
 }
+
+.reply-markdown .katex {
+	color: inherit;
+	font-size: 1.05em;
+}
+
+.reply-markdown .math-scroll {
+	margin: 10px 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	padding: 2px 0;
+}
+
+.reply-markdown .math-scroll > .katex-display {
+	margin: 0;
+}
