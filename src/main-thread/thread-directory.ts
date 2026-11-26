@@ -17,6 +17,9 @@ import { type EffectiveUserPolicy, ModelPolicyManager, readBootstrapModel } from
 import { outputTool } from "./output-tool.ts";
 import type { TypstConfig } from "./output-typst.ts";
 import { openPiSession } from "./pi-session.ts";
+import { ProactiveRunner, type ProactiveRunnerOptions } from "./proactive-runner.ts";
+import { ProactiveStore } from "./proactive-store.ts";
+import { scheduledJobsTool } from "./proactive-tool.ts";
 import { ReplySlots } from "./reply-slots.ts";
 import { hasPendingRequests } from "./request-store.ts";
 import { webSearchTools } from "./search-tool.ts";
@@ -48,6 +51,13 @@ type Options = {
 	idleTimeoutMs?: number;
 	maxResidentSideThreads?: number;
 	typst?: TypstConfig;
+	proactive?: {
+		tickIntervalMs?: number;
+		agentTimeoutMs?: number;
+		retryDelaysMs?: readonly number[];
+		runAgent?: ProactiveRunnerOptions["runAgent"];
+		disableAutoStart?: boolean;
+	};
 	openSession?: (
 		manager: SessionManager,
 		id: string,
@@ -57,6 +67,7 @@ type Options = {
 		goals: ReturnType<typeof goalTools>,
 		search: ReturnType<typeof webSearchTools>,
 		output: ReturnType<typeof outputTool>,
+		scheduledJobs?: ReturnType<typeof scheduledJobsTool>,
 	) => Promise<AgentSession>;
 };
 
@@ -80,6 +91,8 @@ export class ThreadDirectory {
 	#memory: MemoryStore | undefined;
 	#goals: GoalStore | undefined;
 	#models: ModelPolicyManager | undefined;
+	#proactive: ProactiveStore;
+	#proactiveRunner: ProactiveRunner;
 	#closing = false;
 
 	private constructor(options: Options) {
@@ -115,6 +128,23 @@ export class ThreadDirectory {
 		}
 		const interval = Math.max(50, Math.min(this.#idleTimeoutMs, 60_000));
 		this.#evictTimer = setInterval(() => this.#evict(), interval).unref();
+		this.#proactive = new ProactiveStore(this.#dataDir, options.timeZone ?? "Asia/Shanghai", options.now);
+		this.#proactiveRunner = new ProactiveRunner({
+			dataDir: this.#dataDir,
+			store: this.#proactive,
+			mainThread: () => this.thread("main"),
+			memory: () => this.memory,
+			goals: () => this.goals,
+			models: () => this.models,
+			search: options.search,
+			enableWorkspaceTools: options.enableWorkspaceTools,
+			typst: options.typst,
+			now: options.now,
+			tickIntervalMs: options.proactive?.tickIntervalMs,
+			agentTimeoutMs: options.proactive?.agentTimeoutMs,
+			retryDelaysMs: options.proactive?.retryDelaysMs,
+			runAgent: options.proactive?.runAgent,
+		});
 	}
 
 	static async open(options: Options): Promise<ThreadDirectory> {
@@ -142,11 +172,13 @@ export class ThreadDirectory {
 
 	resume(): void {
 		for (const worker of this.#workers.values()) void worker.then((thread) => thread.resume());
+		if (!this.#options.proactive?.disableAutoStart) this.#proactiveRunner.start();
 	}
 
 	async close(): Promise<void> {
 		this.#closing = true;
 		clearInterval(this.#evictTimer);
+		await this.#proactiveRunner.close();
 		await Promise.all([
 			...[...this.#workers]
 				.filter(([id]) => id !== "main")
@@ -163,12 +195,32 @@ export class ThreadDirectory {
 			try {
 				this.#memory?.close();
 			} finally {
-				this.#goals?.close();
+				try {
+					this.#goals?.close();
+				} finally {
+					this.#proactive.close();
+				}
 			}
 		};
 		if (main) await main.close(closeShared);
 		else closeShared();
 		this.#db.close();
+	}
+
+	get proactive(): ProactiveStore | undefined {
+		return this.#closing ? undefined : this.#proactive;
+	}
+
+	get proactiveRunner(): ProactiveRunner | undefined {
+		return this.#closing ? undefined : this.#proactiveRunner;
+	}
+
+	subscribeToTasks(listener: () => void): () => void {
+		return this.#proactive.subscribeTasks(listener);
+	}
+
+	subscribeToNotifications(listener: () => void): () => void {
+		return this.#proactive.subscribeNotifications(listener);
 	}
 
 	get memory(): MemoryStore | undefined {
@@ -373,6 +425,20 @@ export class ThreadDirectory {
 						}
 						this.#publish();
 					},
+					onRequestFinished: ({ threadId, requestId, status, durationMs, hasListeners, summary }) => {
+						if (this.#closing) return;
+						if ((status === "completed" || status === "failed") && durationMs >= 20_000 && !hasListeners) {
+							const threadTitle = threadId === "main" ? "主会话" : (this.#row(threadId)?.title ?? "旁聊");
+							this.#proactive.addNotification({
+								dedupeKey: `long_reply:${requestId}`,
+								kind: "long_reply",
+								title: status === "failed" ? `回复失败 · ${threadTitle}` : `长回复已完成 · ${threadTitle}`,
+								body: summary,
+								threadId,
+								requestId,
+							});
+						}
+					},
 					historySource: async (sourceId) => {
 						const source = this.list().find(({ id, state }) => id === sourceId && state !== "proposed");
 						if (!source) return;
@@ -446,8 +512,19 @@ export class ThreadDirectory {
 							workspaceDir,
 							typst: this.#options.typst,
 						});
+						const scheduledJobs = scheduledJobsTool(this.#proactive, () => worker?.activeInput);
 						if (this.#options.openSession)
-							return this.#options.openSession(manager, id, tool, history, memory, goals, search, output);
+							return this.#options.openSession(
+								manager,
+								id,
+								tool,
+								history,
+								memory,
+								goals,
+								search,
+								output,
+								scheduledJobs,
+							);
 						const workspace = workspaceDir ? workspaceTools(workspaceDir, () => worker?.workspaceAccess) : [];
 						const fetch =
 							workspaceDir && this.#options.search
@@ -458,6 +535,7 @@ export class ThreadDirectory {
 							...history.tools,
 							memory.tool,
 							...goals.tools,
+							scheduledJobs,
 							...workspace,
 							...search,
 							output,

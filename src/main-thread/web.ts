@@ -8,6 +8,7 @@ const assets = new Map([
 	["/web-session.js", { name: "web-session.js", type: "text/javascript" }],
 	["/memory", { name: "dist/index.html", type: "text/html" }],
 	["/goals", { name: "dist/index.html", type: "text/html" }],
+	["/tasks", { name: "dist/index.html", type: "text/html" }],
 	["/admin", { name: "dist/index.html", type: "text/html" }],
 ]);
 
@@ -37,7 +38,7 @@ export function serveChat(path: string, response: ServerResponse, binding?: stri
 export function serveLogin(
 	response: ServerResponse,
 	status: number,
-	next: "/" | "/goals" | "/memory" | "/admin",
+	next: "/" | "/goals" | "/tasks" | "/memory" | "/admin",
 	notice = "",
 	remember = false,
 ): void {

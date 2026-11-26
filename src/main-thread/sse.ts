@@ -24,10 +24,16 @@ export function streamDirectory(
 			const models = directory.subscribeToModels(() => {
 				if (directory.models) send("models", directory.models.publicState());
 			});
+			const tasks = directory.subscribeToTasks(() => send("tasks", {}));
+			const notifications = directory.subscribeToNotifications(() => {
+				if (directory.proactive) send("notifications", directory.proactive.notificationSummary());
+			});
 			return () => {
 				threads();
 				goals();
 				models();
+				tasks();
+				notifications();
 			};
 		},
 		authorized,

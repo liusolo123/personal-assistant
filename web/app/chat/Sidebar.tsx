@@ -3,7 +3,7 @@ import { sessionPath, sessionToken } from "../shared/session.ts";
 import { useTheme } from "../shared/theme.ts";
 import type { ThreadRow } from "./types.ts";
 
-export type AppView = "chat" | "goals" | "memory" | "admin";
+export type AppView = "chat" | "goals" | "tasks" | "memory" | "admin";
 
 type SidebarProps = {
 	open: boolean;
@@ -15,8 +15,9 @@ type SidebarProps = {
 	panelNotice: string;
 	logoutVisible: boolean;
 	isAdmin: boolean;
+	unreadByThread?: Record<string, number>;
 	onClose: () => void;
-	onNavigate: (view: "goals" | "memory" | "admin") => void;
+	onNavigate: (view: "goals" | "tasks" | "memory" | "admin") => void;
 	onSwitchThread: (id: string, title?: string) => void;
 	onOpenThreadDialog: (
 		action: "create" | "continue" | "rename",
@@ -37,6 +38,7 @@ export function Sidebar({
 	panelNotice,
 	logoutVisible,
 	isAdmin,
+	unreadByThread,
 	onClose,
 	onNavigate,
 	onSwitchThread,
@@ -48,7 +50,7 @@ export function Sidebar({
 	const archivedThreadRows = threads.filter(({ state }) => state === "archived");
 	const isChat = activeView === "chat";
 
-	function handleNavClick(event: MouseEvent<HTMLAnchorElement>, target: "goals" | "memory" | "admin") {
+	function handleNavClick(event: MouseEvent<HTMLAnchorElement>, target: "goals" | "tasks" | "memory" | "admin") {
 		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
 		event.preventDefault();
 		onNavigate(target);
@@ -183,6 +185,9 @@ export function Sidebar({
 										onClick={() => onSwitchThread(thread.id, thread.title)}
 									>
 										<span className="thread-row-title">{thread.title}</span>
+										{(unreadByThread?.[thread.id] ?? 0) > 0 && (
+											<span className="unread-dot" aria-hidden="true" title="有未读通知" />
+										)}
 										{thread.busy && <span className="thread-row-busy">回复中</span>}
 									</button>
 									{isChat && (
@@ -242,6 +247,20 @@ export function Sidebar({
 							<path d="M12 11v2" />
 						</svg>
 						目标
+					</a>
+				</li>
+				<li>
+					<a
+						className="panel-action tasks-link"
+						href="/tasks"
+						aria-current={activeView === "tasks" ? "page" : undefined}
+						onClick={(event) => handleNavClick(event, "tasks")}
+					>
+						<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+							<circle cx="12" cy="12" r="8" />
+							<path d="M12 8v4l2.5 2.5" />
+						</svg>
+						定时任务
 					</a>
 				</li>
 				<li>

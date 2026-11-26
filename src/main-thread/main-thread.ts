@@ -29,6 +29,7 @@ import { classifyFailure, requestError } from "./request-error.ts";
 import {
 	type HistoryRequest,
 	type InsertRow,
+	type ProactiveMessageMeta,
 	type QueuedRequest,
 	type RequestRow,
 	RequestStore,
@@ -37,6 +38,7 @@ import { publicKeywordNotice, type SearchAccess, searchAccess, webSearchTools } 
 import {
 	appendDisplayInput,
 	appendDisplayReply,
+	appendProactiveReply,
 	completeTurn,
 	markInsertion,
 	messageText,
@@ -97,6 +99,14 @@ export type ThreadOptions = {
 	clearHistory?: () => void;
 	onActivity?: () => void;
 	onStatusChange?: (touch: boolean) => void;
+	onRequestFinished?: (info: {
+		threadId: string;
+		requestId: string;
+		status: "completed" | "interrupted" | "failed";
+		durationMs: number;
+		hasListeners: boolean;
+		summary: string;
+	}) => void;
 	checkpoint?: (stage: Checkpoint, requestId: string) => void | Promise<void>;
 	workspaceEnabled?: boolean;
 	searchEnabled?: boolean;
@@ -405,6 +415,27 @@ export class MainThread {
 
 	get idle(): boolean {
 		return !this.busy && this.#listeners.size === 0 && !this.attachments.inUse && !this.outputs.inUse;
+	}
+
+	get hasListeners(): boolean {
+		return this.#listeners.size > 0;
+	}
+
+	appendProactiveMessage(
+		requestId: string,
+		text: string,
+		meta: ProactiveMessageMeta,
+		metadata?: { durationMs?: number; modelName?: string | null },
+	): void {
+		this.#checkFile();
+		const now = (this.#options.now ?? Date.now)();
+		const label = proactiveSourceLabel(meta);
+		appendProactiveReply(this.#manager, requestId, label, text);
+		this.#bindFile();
+		const row = this.#store.acceptProactive(requestId, now, meta, metadata);
+		const turn = readHistory(this.#manager).get(requestId);
+		this.#publish({ type: "request", data: this.#visible(row, turn) });
+		this.#options.onStatusChange?.(true);
 	}
 
 	modelSelection(): ThreadModelSelection | undefined {
@@ -722,6 +753,18 @@ export class MainThread {
 		});
 		this.#options.onStatusChange?.(false);
 		this.#options.onActivity?.();
+		const summaryText =
+			status === "failed"
+				? (failure?.summary ?? "回复执行失败。")
+				: (final?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 120) || "回复已完成。";
+		this.#options.onRequestFinished?.({
+			threadId: this.#options.threadId ?? "main",
+			requestId,
+			status,
+			durationMs,
+			hasListeners: this.#listeners.size > 0,
+			summary: summaryText,
+		});
 	}
 
 	async #runInput(
@@ -1102,13 +1145,33 @@ function toolActivityLabel(toolName: string): string {
 			return "正在查阅历史记录";
 		case "export_file":
 			return "正在生成文件";
+		case "manage_scheduled_jobs":
+			return "正在管理定时任务";
 		default:
 			return "正在使用工具";
 	}
 }
 
+function proactiveSourceLabel(meta: ProactiveMessageMeta): string {
+	if (meta.kind === "manual_test_run") return `手动试跑 · ${meta.jobTitle}`;
+	if (meta.kind === "direct_reminder") return `定时提醒 · ${meta.jobTitle}`;
+	if (meta.kind === "scheduled_failure") return `任务失败 · ${meta.jobTitle}`;
+	return `定时任务 · ${meta.jobTitle}`;
+}
+
 function visibleRequest(
-	{ seq, requestId, receivedAt, status, durationMs, modelName, text, errorCode, errorSummary }: RequestRow,
+	{
+		seq,
+		requestId,
+		receivedAt,
+		status,
+		durationMs,
+		modelName,
+		text,
+		errorCode,
+		errorSummary,
+		proactiveMeta,
+	}: RequestRow,
 	turn: Turn | undefined,
 	inserts: InsertRow[],
 	attachments: Attachment[],
@@ -1123,6 +1186,7 @@ function visibleRequest(
 		...(durationMs !== null ? { durationMs } : {}),
 		...(modelName ? { modelName } : {}),
 		...(errorCode && errorSummary ? { errorCode, errorSummary } : {}),
+		...(proactiveMeta ? { proactive: proactiveMeta } : {}),
 		user: user ? { id: user.id, text: messageText(user.message.content) } : { id: null, text },
 		...(attachments.length ? { attachments } : {}),
 		...(outputs.length ? { outputs } : {}),

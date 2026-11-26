@@ -2,13 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AdminApp } from "./admin/AdminApp.tsx";
 import { ChatApp, type ChatCommands, type ChatSidebarState } from "./chat/ChatApp.tsx";
 import { type AppView, Sidebar } from "./chat/Sidebar.tsx";
-import type { ThreadRow } from "./chat/types.ts";
+import type { NotificationSummary, ThreadRow } from "./chat/types.ts";
 import { GoalsApp } from "./goals/GoalsApp.tsx";
 import { MemoryApp } from "./memory/MemoryApp.tsx";
 import { sessionPath } from "./shared/session.ts";
+import { TasksApp } from "./tasks/TasksApp.tsx";
 
 function readView(pathname: string): AppView {
 	if (pathname === "/goals") return "goals";
+	if (pathname === "/tasks") return "tasks";
 	if (pathname === "/memory") return "memory";
 	if (pathname === "/admin") return "admin";
 	return "chat";
@@ -16,6 +18,7 @@ function readView(pathname: string): AppView {
 
 function viewPath(view: AppView): string {
 	if (view === "goals") return "/goals";
+	if (view === "tasks") return "/tasks";
 	if (view === "memory") return "/memory";
 	if (view === "admin") return "/admin";
 	return "/";
@@ -27,6 +30,8 @@ export function App() {
 	const [panelOpen, setPanelOpen] = useState(false);
 	const [logoutVisible, setLogoutVisible] = useState(false);
 	const [isAdmin, setIsAdmin] = useState(false);
+	const [notifications, setNotifications] = useState<NotificationSummary>({ unreadTotal: 0, byThread: {} });
+	const [tasksRefreshToken, setTasksRefreshToken] = useState(0);
 	const [chatState, setChatState] = useState<ChatSidebarState>({
 		threads: [{ id: "main", title: "主会话", state: "active" }],
 		currentId: "main",
@@ -96,10 +101,50 @@ export function App() {
 	// Sync document title
 	useEffect(() => {
 		if (view === "goals") document.title = "目标与追踪 | 个人助理";
+		else if (view === "tasks") document.title = "定时任务 | 个人助理";
 		else if (view === "memory") document.title = "长期记忆 | 个人助理";
 		else if (view === "admin") document.title = "管理后台 | 个人助理";
 		else document.title = `${chatState.currentTitle} | 个人助理`;
 	}, [view, chatState.currentTitle]);
+
+	// Load initial unread notification summary
+	useEffect(() => {
+		let cancelled = false;
+		void fetch(sessionPath("/api/notifications"), { cache: "no-store" })
+			.then((res) => (res.ok ? (res.json() as Promise<NotificationSummary>) : undefined))
+			.then((data) => {
+				if (!cancelled && data) setNotifications({ unreadTotal: data.unreadTotal, byThread: data.byThread });
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
+	// Automatically mark notifications read when viewing the target thread
+	useEffect(() => {
+		if (view !== "chat") return;
+		const threadId = chatState.currentId;
+		if ((notifications.byThread[threadId] ?? 0) <= 0) return;
+		void fetch(sessionPath("/api/notifications/read"), {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ threadId }),
+		})
+			.then((res) => (res.ok ? (res.json() as Promise<NotificationSummary>) : undefined))
+			.then((data) => {
+				if (data) setNotifications({ unreadTotal: data.unreadTotal, byThread: data.byThread });
+			})
+			.catch(() => {});
+	}, [view, chatState.currentId, notifications.byThread]);
+
+	const handleNotificationsChange = useCallback((summary: NotificationSummary) => {
+		setNotifications({ unreadTotal: summary.unreadTotal, byThread: summary.byThread });
+	}, []);
+
+	const handleTasksChange = useCallback(() => {
+		setTasksRefreshToken((prev) => prev + 1);
+	}, []);
 
 	// Check whether form-auth logout button and admin nav should be visible
 	useEffect(() => {
@@ -188,7 +233,7 @@ export function App() {
 		return () => window.removeEventListener("popstate", onPopState);
 	}, []);
 
-	function handleSidebarNavigate(target: "goals" | "memory" | "admin") {
+	function handleSidebarNavigate(target: "goals" | "tasks" | "memory" | "admin") {
 		if (target === view) {
 			setPanelOpen(false);
 			if (target === "goals" && window.location.hash && window.location.hash !== "#/") {
@@ -241,11 +286,13 @@ export function App() {
 	const activeTitle =
 		view === "goals"
 			? "目标与追踪"
-			: view === "memory"
-				? "长期记忆"
-				: view === "admin"
-					? "管理后台"
-					: chatState.currentTitle;
+			: view === "tasks"
+				? "定时任务"
+				: view === "memory"
+					? "长期记忆"
+					: view === "admin"
+						? "管理后台"
+						: chatState.currentTitle;
 
 	const connectionLabel =
 		chatState.connectionState === "online"
@@ -266,6 +313,7 @@ export function App() {
 				panelNotice={chatState.panelNotice}
 				logoutVisible={logoutVisible}
 				isAdmin={isAdmin}
+				unreadByThread={notifications.byThread}
 				onClose={() => {
 					setPanelOpen(false);
 					threadMenuRef.current?.focus({ preventScroll: true });
@@ -302,6 +350,7 @@ export function App() {
 								<rect x="3" y="4" width="18" height="16" rx="2" />
 								<path d="M9 4v16" />
 							</svg>
+							{notifications.unreadTotal > 0 && <span className="float-menu-dot" aria-hidden="true" />}
 						</button>
 						<div
 							className="float-btn float-btn-square float-title"
@@ -314,6 +363,7 @@ export function App() {
 								</h1>
 							)}
 							{view === "goals" && <h1 id="page-title">目标与追踪</h1>}
+							{view === "tasks" && <h1 id="tasks-title">定时任务</h1>}
 							{view === "memory" && <h1 id="memory-title">长期记忆</h1>}
 							{view === "admin" && <h1 id="admin-title">管理后台</h1>}
 						</div>
@@ -344,11 +394,14 @@ export function App() {
 					onStateChange={setChatState}
 					onNavigateChat={handleNavigateChat}
 					onDismissDrawer={handleDismissDrawer}
+					onNotificationsChange={handleNotificationsChange}
+					onTasksChange={handleTasksChange}
 				/>
 
 				{view !== "chat" && (
 					<div ref={pageScrollRef} className="page-scroll" data-view={view}>
 						{view === "goals" && <GoalsApp />}
+						{view === "tasks" && <TasksApp refreshToken={tasksRefreshToken} />}
 						{view === "memory" && <MemoryApp registerLeaveGuard={registerLeaveGuard} />}
 						{view === "admin" && <AdminApp isAdmin={isAdmin} />}
 					</div>

@@ -1708,3 +1708,40 @@ body,
 		border-radius: 0;
 	}
 }
+
+.proactive-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: 11.5px;
+	font-weight: 500;
+	background: var(--tint);
+	color: var(--ink);
+	border: 1px solid var(--line);
+}
+
+.proactive-badge[data-kind="scheduled_failure"] {
+	background: rgba(220, 38, 38, 0.12);
+	color: #b91c1c;
+	border-color: rgba(220, 38, 38, 0.35);
+}
+
+.unread-dot {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	background: #dc2626;
+}
+
+.float-menu-dot {
+	position: absolute;
+	top: 7px;
+	right: 7px;
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	background: #dc2626;
+	pointer-events: none;
+}

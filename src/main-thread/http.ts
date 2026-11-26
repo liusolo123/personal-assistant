@@ -16,6 +16,8 @@ import { MainThread, maxPageLimit } from "./main-thread.ts";
 import type { MemoryStore } from "./memory-store.ts";
 import { type EffectiveUserPolicy, validThinkingLevel } from "./model-policy.ts";
 import { outputMimeTypes } from "./output-formats.ts";
+import { describeSchedule, parseSchedule } from "./proactive-schedule.ts";
+import { maxActiveJobs, validJobBody, validJobTitle } from "./proactive-store.ts";
 import { streamDirectory, streamMainThread } from "./sse.ts";
 import { ThreadDirectory } from "./thread-directory.ts";
 import { validTitle } from "./thread-tool.ts";
@@ -98,6 +100,14 @@ async function route(
 	}
 	if (directory && /^\/api\/goals(?:[/?]|$)/.test(url)) {
 		await manageGoals(directory, new URL(`http://localhost${url}`), request, response);
+		return;
+	}
+	if (directory && /^\/api\/tasks(?:[/?]|$)/.test(url)) {
+		await manageTasks(directory, new URL(`http://localhost${url}`), request, response);
+		return;
+	}
+	if (directory && /^\/api\/notifications(?:[/?]|$)/.test(url)) {
+		await manageNotifications(directory, new URL(`http://localhost${url}`), request, response);
 		return;
 	}
 	if (
@@ -736,6 +746,118 @@ async function manageGoals(directory: ThreadDirectory, url: URL, request: Incomi
 		return json(response, 200, outcome.record);
 	}
 	json(response, 404, { error: "目标操作不存在。" });
+}
+
+async function manageTasks(directory: ThreadDirectory, url: URL, request: IncomingMessage, response: ServerResponse) {
+	const store = directory.proactive;
+	const runner = directory.proactiveRunner;
+	if (!store || !runner) return json(response, 503, { error: "定时任务暂时不可用。" });
+	const path = url.pathname;
+	if (request.method === "GET" && path === "/api/tasks") {
+		const jobs = store.listJobs().map((job) => ({
+			...job,
+			scheduleText: describeSchedule(job.schedule),
+			running: runner.isRunning(job.id),
+		}));
+		return json(response, 200, { timeZone: store.timeZone, activeLimit: maxActiveJobs, jobs });
+	}
+	const runsMatch = /^\/api\/tasks\/([0-9a-f-]{36})\/runs$/.exec(path);
+	if (request.method === "GET" && runsMatch) {
+		if (!store.getJob(runsMatch[1])) return json(response, 404, { error: "定时任务不存在。" });
+		return json(response, 200, { runs: store.listRuns(runsMatch[1]) });
+	}
+	const runNowMatch = /^\/api\/tasks\/([0-9a-f-]{36})\/run$/.exec(path);
+	if (request.method === "POST" && runNowMatch) {
+		const outcome = runner.runNow(runNowMatch[1]);
+		if (outcome.kind === "started") return json(response, 202, { runId: outcome.runId });
+		if (outcome.kind === "missing") return json(response, 404, { error: "定时任务不存在。" });
+		return json(response, 409, { error: "该任务正在运行中，请稍候再试。" });
+	}
+	const itemMatch = /^\/api\/tasks\/([0-9a-f-]{36})$/.exec(path);
+	if (itemMatch && request.method === "DELETE") {
+		if (!store.deleteJob(itemMatch[1])) return json(response, 404, { error: "定时任务不存在。" });
+		return json(response, 200, { id: itemMatch[1], deleted: true });
+	}
+	if (itemMatch && request.method === "PATCH") {
+		const body = await readBody(request, response);
+		if (body === undefined) return;
+		if (!body || typeof body !== "object") return json(response, 400, { error: "缺少任务更新数据。" });
+		const existing = store.getJob(itemMatch[1]);
+		if (!existing) return json(response, 404, { error: "定时任务不存在。" });
+		const title = "title" in body ? (typeof body.title === "string" ? body.title.trim() : null) : undefined;
+		if (title === null || (title !== undefined && !validJobTitle(title))) {
+			return json(response, 400, { error: "任务名称须为 1 到 60 个字符。" });
+		}
+		const schedule = "schedule" in body ? parseSchedule(body.schedule, store.timeZone) : undefined;
+		if ("schedule" in body && !schedule) {
+			return json(response, 400, { error: "周期规则格式不正确。" });
+		}
+		const status =
+			"status" in body ? (body.status === "active" || body.status === "paused" ? body.status : null) : undefined;
+		if (status === null) return json(response, 400, { error: "任务状态仅支持 active 或 paused。" });
+		const prompt = "prompt" in body ? (typeof body.prompt === "string" ? body.prompt.trim() : null) : undefined;
+		if (
+			existing.mode === "agent_run" &&
+			(prompt === null || (prompt !== undefined && !validJobBody(prompt, "agent_run")))
+		) {
+			return json(response, 400, { error: "后台任务说明须为 1 到 4000 个字符。" });
+		}
+		const reminderText =
+			"reminderText" in body ? (typeof body.reminderText === "string" ? body.reminderText.trim() : null) : undefined;
+		if (
+			existing.mode === "direct_reminder" &&
+			(reminderText === null || (reminderText !== undefined && !validJobBody(reminderText, "direct_reminder")))
+		) {
+			return json(response, 400, { error: "提醒文案须为 1 到 2000 个字符。" });
+		}
+		const outcome = store.updateJob(itemMatch[1], {
+			title,
+			schedule,
+			status: status ?? (existing.status === "completed" && schedule ? "active" : undefined),
+			prompt: prompt ?? undefined,
+			reminderText: reminderText ?? undefined,
+		});
+		if (outcome.kind === "updated") {
+			return json(response, 200, {
+				...outcome.job,
+				scheduleText: describeSchedule(outcome.job.schedule),
+				running: runner.isRunning(outcome.job.id),
+			});
+		}
+		if (outcome.kind === "missing") return json(response, 404, { error: "定时任务不存在。" });
+		if (outcome.kind === "limit")
+			return json(response, 409, { error: `启用中的定时任务已达上限（${maxActiveJobs} 个）。` });
+		if (outcome.kind === "completed") return json(response, 409, { error: "一次性任务已完成，请先更新触发时间。" });
+		return json(response, 400, { error: "一次性任务的触发时间必须晚于当前时间。" });
+	}
+	json(response, 404, { error: "定时任务操作不存在。" });
+}
+
+async function manageNotifications(
+	directory: ThreadDirectory,
+	url: URL,
+	request: IncomingMessage,
+	response: ServerResponse,
+) {
+	const store = directory.proactive;
+	if (!store) return json(response, 503, { error: "通知服务暂时不可用。" });
+	if (request.method === "GET" && url.pathname === "/api/notifications") {
+		return json(response, 200, store.notificationSummary());
+	}
+	if (request.method === "POST" && url.pathname === "/api/notifications/read") {
+		const body = await readBody(request, response);
+		if (body === undefined) return;
+		if (!body || typeof body !== "object") return json(response, 400, { error: "缺少已读参数。" });
+		const threadId = "threadId" in body && typeof body.threadId === "string" ? body.threadId.trim() : undefined;
+		const ids =
+			"ids" in body && Array.isArray(body.ids) && body.ids.every((id) => typeof id === "string")
+				? (body.ids as string[])
+				: undefined;
+		if (!threadId && !ids?.length) return json(response, 400, { error: "请指定会话或通知编号。" });
+		store.markNotificationsRead({ threadId, ids });
+		return json(response, 200, store.notificationSummary());
+	}
+	json(response, 404, { error: "通知操作不存在。" });
 }
 
 async function manageMemory(

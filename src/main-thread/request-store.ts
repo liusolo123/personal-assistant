@@ -8,6 +8,13 @@ import type { RequestErrorCode } from "./request-error.ts";
 
 export type RequestStatus = "queued" | "running" | "completed" | "interrupted" | "failed";
 
+export type ProactiveMessageMeta = {
+	kind: "scheduled_report" | "manual_test_run" | "direct_reminder" | "scheduled_failure";
+	jobId: string;
+	jobTitle: string;
+	runId: string;
+};
+
 export type RequestRow = {
 	seq: number;
 	requestId: string;
@@ -18,6 +25,7 @@ export type RequestRow = {
 	text: string | null;
 	errorCode: RequestErrorCode | null;
 	errorSummary: string | null;
+	proactiveMeta?: ProactiveMessageMeta | null;
 };
 
 export type HistoryRequest = { sourceId: string; quote: boolean; question: string };
@@ -25,7 +33,15 @@ export type QueuedRequest = RequestRow & { text: string; history?: HistoryReques
 export type InsertRow = { insertId: string; requestId: string; text: string };
 
 const columns =
-	"seq, request_id AS requestId, received_at AS receivedAt, status, duration_ms AS durationMs, model_name AS modelName, text, error_code AS errorCode, error_summary AS errorSummary";
+	"seq, request_id AS requestId, received_at AS receivedAt, status, duration_ms AS durationMs, model_name AS modelName, text, error_code AS errorCode, error_summary AS errorSummary, proactive_meta AS proactiveMetaRaw";
+
+type RawRequestRow = Omit<RequestRow, "proactiveMeta"> & { proactiveMetaRaw?: string | null };
+
+function hydrateRow(row: RawRequestRow): RequestRow {
+	const { proactiveMetaRaw, ...rest } = row;
+	if (!proactiveMetaRaw) return rest;
+	return { ...rest, proactiveMeta: JSON.parse(proactiveMetaRaw) as ProactiveMessageMeta };
+}
 const insertColumns = "insert_id AS insertId, request_id AS requestId, text";
 
 /** Cheaply checks whether a thread queue has unfinished work without acquiring its writer lock or opening Pi. */
@@ -176,10 +192,25 @@ export class RequestStore {
 		}
 	}
 
+	acceptProactive(
+		requestId: string,
+		receivedAt: number,
+		meta: ProactiveMessageMeta,
+		metadata?: { durationMs?: number; modelName?: string | null },
+	): RequestRow {
+		this.#db
+			.prepare(
+				"INSERT OR IGNORE INTO requests (request_id, received_at, status, text, duration_ms, model_name, proactive_meta) VALUES (?, ?, 'completed', NULL, ?, ?, ?)",
+			)
+			.run(requestId, receivedAt, metadata?.durationMs ?? null, metadata?.modelName ?? null, JSON.stringify(meta));
+		return this.get(requestId) as RequestRow;
+	}
+
 	get(requestId: string): RequestRow | undefined {
-		return this.#db.prepare(`SELECT ${columns} FROM requests WHERE request_id = ?`).get(requestId) as
-			| RequestRow
+		const row = this.#db.prepare(`SELECT ${columns} FROM requests WHERE request_id = ?`).get(requestId) as
+			| RawRequestRow
 			| undefined;
+		return row ? hydrateRow(row) : undefined;
 	}
 
 	getInsert(insertId: string): InsertRow | undefined {
@@ -260,10 +291,11 @@ export class RequestStore {
 
 	queued(): QueuedRequest | undefined {
 		// The CHECK constraint guarantees that queued requests still have their input.
-		const row = this.#db
+		const raw = this.#db
 			.prepare(`SELECT ${columns} FROM requests WHERE status = 'queued' ORDER BY seq LIMIT 1`)
-			.get() as (RequestRow & { text: string }) | undefined;
-		if (!row) return;
+			.get() as (RawRequestRow & { text: string }) | undefined;
+		if (!raw) return;
+		const row = hydrateRow(raw) as RequestRow & { text: string };
 		const lookup = this.#db
 			.prepare("SELECT source_id AS sourceId, quote, question FROM history_requests WHERE request_id = ?")
 			.get(row.requestId) as (Omit<HistoryRequest, "quote"> & { quote: 0 | 1 }) | undefined;
@@ -272,26 +304,29 @@ export class RequestStore {
 
 	list(): RequestRow[] {
 		// All field types and statuses are constrained by the queue schema.
-		return this.#db.prepare(`SELECT ${columns} FROM requests ORDER BY seq`).all() as RequestRow[];
+		return (this.#db.prepare(`SELECT ${columns} FROM requests ORDER BY seq`).all() as RawRequestRow[]).map(
+			hydrateRow,
+		);
 	}
 
 	page(limit: number, before?: number): { rows: RequestRow[]; hasMore: boolean } {
 		const fetched = (
-			before === undefined
+			(before === undefined
 				? this.#db.prepare(`SELECT ${columns} FROM requests ORDER BY seq DESC LIMIT ?`).all(limit + 1)
 				: this.#db
 						.prepare(`SELECT ${columns} FROM requests WHERE seq < ? ORDER BY seq DESC LIMIT ?`)
-						.all(before, limit + 1)
-		) as RequestRow[];
+						.all(before, limit + 1)) as RawRequestRow[]
+		).map(hydrateRow);
 		const hasMore = fetched.length > limit;
 		return { rows: fetched.slice(0, limit).reverse(), hasMore };
 	}
 
 	priorRequest(requestId: string): RequestRow | undefined {
-		return this.#db
+		const row = this.#db
 			.prepare(`SELECT ${columns} FROM requests WHERE seq <
 			(SELECT seq FROM requests WHERE request_id = ?) ORDER BY seq DESC LIMIT 1`)
-			.get(requestId) as RequestRow | undefined;
+			.get(requestId) as RawRequestRow | undefined;
+		return row ? hydrateRow(row) : undefined;
 	}
 
 	markAwaitingAttachment(requestId: string): void {
@@ -384,6 +419,9 @@ function openQueue(path: string): DatabaseSync {
 		}
 		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'model_name'").get()) {
 			db.exec("ALTER TABLE requests ADD COLUMN model_name TEXT");
+		}
+		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'proactive_meta'").get()) {
+			db.exec("ALTER TABLE requests ADD COLUMN proactive_meta TEXT");
 		}
 		if (!db.prepare("SELECT 1 FROM pragma_table_info('main_thread') WHERE name = 'model_key'").get()) {
 			db.exec("ALTER TABLE main_thread ADD COLUMN model_key TEXT");

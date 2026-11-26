@@ -35,6 +35,7 @@ import type {
 	ChatRequest,
 	FileDraft,
 	HistoryAttachment,
+	NotificationSummary,
 	PendingSubmission,
 	PublicModelsState,
 	RequestStatus,
@@ -68,9 +69,19 @@ type ChatAppProps = {
 	onStateChange: (state: ChatSidebarState) => void;
 	onNavigateChat: () => void;
 	onDismissDrawer: () => void;
+	onNotificationsChange?: (summary: NotificationSummary) => void;
+	onTasksChange?: () => void;
 };
 
-export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, onDismissDrawer }: ChatAppProps) {
+export function ChatApp({
+	active,
+	commandsRef,
+	onStateChange,
+	onNavigateChat,
+	onDismissDrawer,
+	onNotificationsChange,
+	onTasksChange,
+}: ChatAppProps) {
 	const [threads, setThreads] = useState<ThreadRow[]>([{ id: "main", title: "主会话", state: "active" }]);
 	const [currentId, setCurrentId] = useState<string>(readStoredThreadId);
 	const [fallbackTitle, setFallbackTitle] = useState("主会话");
@@ -336,17 +347,27 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 		const onModels = (event: MessageEvent<string>) => {
 			setModelsState(JSON.parse(event.data) as PublicModelsState);
 		};
+		const onNotifications = (event: MessageEvent<string>) => {
+			onNotificationsChange?.(JSON.parse(event.data) as NotificationSummary);
+		};
+		const onTasks = () => {
+			onTasksChange?.();
+		};
 		directory.addEventListener("directory", onDirectory);
 		directory.addEventListener("goal-proposals", onProposals);
 		directory.addEventListener("models", onModels);
+		directory.addEventListener("notifications", onNotifications);
+		directory.addEventListener("tasks", onTasks);
 		return () => {
 			cancelled = true;
 			directory.removeEventListener("directory", onDirectory);
 			directory.removeEventListener("goal-proposals", onProposals);
 			directory.removeEventListener("models", onModels);
+			directory.removeEventListener("notifications", onNotifications);
+			directory.removeEventListener("tasks", onTasks);
 			directory.close();
 		};
-	}, [loadTrackerProposals]);
+	}, [loadTrackerProposals, onNotificationsChange, onTasksChange]);
 
 	// Active thread EventSource
 	useEffect(() => {

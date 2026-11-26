@@ -244,123 +244,151 @@ const TurnItem = memo(function TurnItem({
 	const resendable = req.status === "failed" || req.status === "interrupted";
 	const hasAttachments = Boolean(req.attachments && req.attachments.length > 0);
 	const hasDeletedAttachment = Boolean(req.attachments?.some((file) => file.deleted));
-	const hasText = Boolean(req.user.text.trim());
-	const canResend = resendable && !archived && (hasDeletedAttachment ? hasText : hasText || hasAttachments);
-	const showInsertQueued = req.status === "queued" && !archived && canSteer && hasText && !hasAttachments;
+	const userText = req.user.text ?? "";
+	const hasText = Boolean(userText.trim());
+	const isProactive = Boolean(req.proactive);
+	const canResend =
+		!isProactive && resendable && !archived && (hasDeletedAttachment ? hasText : hasText || hasAttachments);
+	const showInsertQueued =
+		!isProactive && req.status === "queued" && !archived && canSteer && hasText && !hasAttachments;
 	const insertQueuedDisabled = !ready || !online || insertingId !== null || hasPending;
 	const userCopyKey = `user:${req.requestId}`;
 	const replyCopyKey = `reply:${req.requestId}`;
 	const userCopied = copiedKey === userCopyKey;
 	const replyCopied = copiedKey === replyCopyKey;
+	const proactiveBadge = req.proactive
+		? req.proactive.kind === "manual_test_run"
+			? `手动试跑 · ${req.proactive.jobTitle}`
+			: req.proactive.kind === "direct_reminder"
+				? `定时提醒 · ${req.proactive.jobTitle}`
+				: req.proactive.kind === "scheduled_failure"
+					? `任务失败 · ${req.proactive.jobTitle}`
+					: `定时任务 · ${req.proactive.jobTitle}`
+		: null;
 
 	return (
-		<li className="turn">
-			<div className="user">
-				<p className="meta">
-					<time dateTime={new Date(req.receivedAt).toISOString()}>
-						{timeFormat.format(new Date(req.receivedAt))}
-					</time>
-					<span className="state" data-status={req.status}>
-						{statusLabels[req.status]}
-					</span>
-				</p>
-				{req.user.text && <p className="copy">{req.user.text}</p>}
-				{req.attachments && req.attachments.length > 0 && (
-					<div className="turn-attachments">
-						<details className="attachment-list" open={req.attachments.length === 1}>
-							<summary>{req.attachments.length} 个附件</summary>
-							<ul>
-								{req.attachments.map((file) => {
-									const url = attachmentUrl(currentId, file.id);
-									return (
-										<li key={file.id} className="attachment-entry">
-											{!file.deleted && ["png", "jpeg", "webp"].includes(file.format) && (
-												<a
-													className="attachment-preview"
-													href={url}
-													target="_blank"
-													rel="noopener noreferrer"
-												>
-													<img src={url} alt={`预览 ${file.name}`} loading="lazy" />
-												</a>
-											)}
-											<div className="attachment-row">
-												<div className="attachment-info">
-													<span className="attachment-name">{file.name}</span>
-													<span className="attachment-meta">
-														{file.deleted ? "附件已删除" : formatFileSize(file.size)}
-													</span>
-												</div>
-												{!file.deleted && (
-													<>
-														<a
-															className="attachment-command"
-															href={url}
-															download={file.name}
-															aria-label={`下载 ${file.name}`}
-														>
-															下载
-														</a>
-														<button
-															type="button"
-															className="attachment-command"
-															aria-label={`删除 ${file.name}`}
-															onClick={(event) => {
-																const summary =
-																	event.currentTarget
-																		.closest(".attachment-list")
-																		?.querySelector<HTMLElement>("summary") ?? null;
-																onDeleteAttachmentClick(file, summary);
-															}}
-														>
-															删除
-														</button>
-													</>
+		<li className="turn" data-proactive={isProactive ? "true" : undefined}>
+			{!isProactive && (
+				<div className="user">
+					<p className="meta">
+						<time dateTime={new Date(req.receivedAt).toISOString()}>
+							{timeFormat.format(new Date(req.receivedAt))}
+						</time>
+						<span className="state" data-status={req.status}>
+							{statusLabels[req.status]}
+						</span>
+					</p>
+					{userText && <p className="copy">{userText}</p>}
+					{req.attachments && req.attachments.length > 0 && (
+						<div className="turn-attachments">
+							<details className="attachment-list" open={req.attachments.length === 1}>
+								<summary>{req.attachments.length} 个附件</summary>
+								<ul>
+									{req.attachments.map((file) => {
+										const url = attachmentUrl(currentId, file.id);
+										return (
+											<li key={file.id} className="attachment-entry">
+												{!file.deleted && ["png", "jpeg", "webp"].includes(file.format) && (
+													<a
+														className="attachment-preview"
+														href={url}
+														target="_blank"
+														rel="noopener noreferrer"
+													>
+														<img src={url} alt={`预览 ${file.name}`} loading="lazy" />
+													</a>
 												)}
-											</div>
-										</li>
-									);
-								})}
-							</ul>
-						</details>
-					</div>
-				)}
-				{(showInsertQueued || hasText) && (
-					<div className="user-actions">
-						{showInsertQueued && (
-							<button
-								type="button"
-								className="user-action-btn is-insert"
-								data-action="insert-queued"
-								aria-label="插入当前回复"
-								title="将这条排队消息插入当前回复"
-								disabled={insertQueuedDisabled}
-								onClick={() => onInsertQueued(req)}
-							>
-								<InsertIcon />
-								<span>{insertingId === req.requestId ? "插入中…" : "插入"}</span>
-							</button>
-						)}
-						{hasText && (
-							<button
-								type="button"
-								className={userCopied ? "user-action-btn is-copied" : "user-action-btn"}
-								data-action="copy-user"
-								aria-label="复制这条用户消息"
-								title="复制消息"
-								onClick={() => onCopyText(userCopyKey, req.user.text)}
-							>
-								{userCopied ? <CheckIcon /> : <CopyIcon />}
-								<span>{userCopied ? "已复制" : "复制"}</span>
-							</button>
-						)}
-					</div>
-				)}
-			</div>
+												<div className="attachment-row">
+													<div className="attachment-info">
+														<span className="attachment-name">{file.name}</span>
+														<span className="attachment-meta">
+															{file.deleted ? "附件已删除" : formatFileSize(file.size)}
+														</span>
+													</div>
+													{!file.deleted && (
+														<>
+															<a
+																className="attachment-command"
+																href={url}
+																download={file.name}
+																aria-label={`下载 ${file.name}`}
+															>
+																下载
+															</a>
+															<button
+																type="button"
+																className="attachment-command"
+																aria-label={`删除 ${file.name}`}
+																onClick={(event) => {
+																	const summary =
+																		event.currentTarget
+																			.closest(".attachment-list")
+																			?.querySelector<HTMLElement>("summary") ?? null;
+																	onDeleteAttachmentClick(file, summary);
+																}}
+															>
+																删除
+															</button>
+														</>
+													)}
+												</div>
+											</li>
+										);
+									})}
+								</ul>
+							</details>
+						</div>
+					)}
+					{(showInsertQueued || hasText) && (
+						<div className="user-actions">
+							{showInsertQueued && (
+								<button
+									type="button"
+									className="user-action-btn is-insert"
+									data-action="insert-queued"
+									aria-label="插入当前回复"
+									title="将这条排队消息插入当前回复"
+									disabled={insertQueuedDisabled}
+									onClick={() => onInsertQueued(req)}
+								>
+									<InsertIcon />
+									<span>{insertingId === req.requestId ? "插入中…" : "插入"}</span>
+								</button>
+							)}
+							{hasText && (
+								<button
+									type="button"
+									className={userCopied ? "user-action-btn is-copied" : "user-action-btn"}
+									data-action="copy-user"
+									aria-label="复制这条用户消息"
+									title="复制消息"
+									onClick={() => onCopyText(userCopyKey, userText)}
+								>
+									{userCopied ? <CheckIcon /> : <CopyIcon />}
+									<span>{userCopied ? "已复制" : "复制"}</span>
+								</button>
+							)}
+						</div>
+					)}
+				</div>
+			)}
 
 			<div className="reply" hidden={!hasReplyContent}>
 				<div className="reply-head">
-					<p className="meta">助理</p>
+					<p className="meta">
+						助理
+						{proactiveBadge && (
+							<>
+								{" "}
+								<span className="proactive-badge" data-kind={req.proactive?.kind}>
+									{proactiveBadge}
+								</span>{" "}
+								<time dateTime={new Date(req.receivedAt).toISOString()}>
+									{timeFormat.format(new Date(req.receivedAt))}
+								</time>
+							</>
+						)}
+					</p>
 				</div>
 				<div className="reply-text">
 					{Array.from({ length: req.replies.length + 1 }, (_, index) => {

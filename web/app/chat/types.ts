@@ -50,6 +50,18 @@ export type OutputFileItem = {
 	deleted?: boolean;
 };
 
+export type ProactiveMessageMeta = {
+	kind: "scheduled_report" | "manual_test_run" | "direct_reminder" | "scheduled_failure";
+	jobId: string;
+	jobTitle: string;
+	runId: string;
+};
+
+export type NotificationSummary = {
+	unreadTotal: number;
+	byThread: Record<string, number>;
+};
+
 export type ChatRequest = {
 	seq?: number;
 	requestId: string;
@@ -59,7 +71,8 @@ export type ChatRequest = {
 	modelName?: string;
 	errorCode?: string;
 	errorSummary?: string;
-	user: { id?: string | null; text: string };
+	proactive?: ProactiveMessageMeta;
+	user: { id?: string | null; text: string | null };
 	replies: ReplyPart[];
 	insertions?: InsertionItem[];
 	attachments?: HistoryAttachment[];

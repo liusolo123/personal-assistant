@@ -18,9 +18,15 @@ const inserted = "personal-assistant.insertion";
 const privateReply = "personal-assistant.history-reply";
 const privateInsert = "personal-assistant.history-insertion";
 const privateInput = "personal-assistant.private-input";
+const proactiveReply = "personal-assistant.proactive-reply";
 
 export function startTurn(manager: SessionManager, requestId: string): string {
 	return manager.appendCustomEntry(started, requestId);
+}
+
+export function appendProactiveReply(manager: SessionManager, requestId: string, label: string, text: string): string {
+	startTurn(manager, requestId);
+	return manager.appendCustomMessageEntry(proactiveReply, `[${label}]\n\n${text}`, true, { text });
 }
 
 export function completeTurn(manager: SessionManager, requestId: string, userId: string, replyId: string): void {
@@ -109,6 +115,19 @@ class TurnReader {
 					...(message.errorMessage ? { errorMessage: message.errorMessage } : {}),
 				});
 			}
+			return;
+		}
+		if (entry.type === "custom_message" && entry.customType === proactiveReply) {
+			const raw = typeof entry.content === "string" ? entry.content : messageText(entry.content);
+			const text =
+				typeof entry.details === "object" &&
+				entry.details !== null &&
+				"text" in entry.details &&
+				typeof entry.details.text === "string"
+					? entry.details.text
+					: raw;
+			turn.replies.push({ id: entry.id, text, stopReason: "stop" });
+			turn.completed = true;
 			return;
 		}
 		if (entry.type !== "custom" || !turn.user) return;

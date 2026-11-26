@@ -82,7 +82,10 @@ export class WebAuth {
 			return false;
 		}
 		if (!session) {
-			if (method === "GET" && (path === "/" || path === "/goals" || path === "/memory" || path === "/admin")) {
+			if (
+				method === "GET" &&
+				(path === "/" || path === "/goals" || path === "/tasks" || path === "/memory" || path === "/admin")
+			) {
 				redirect(response, path === "/" ? "/login" : `/login?next=${encodeURIComponent(path)}`);
 			} else reply(response, 401, "请先登录。");
 			return false;
@@ -224,8 +227,8 @@ function sessionCookie(token: string, seconds: number | undefined): string {
 	return `${cookieName}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax${seconds === undefined ? "" : `; Max-Age=${seconds}`}`;
 }
 
-function pageDestination(value: string | null): "/" | "/goals" | "/memory" | "/admin" {
-	return value === "/goals" || value === "/memory" || value === "/admin" ? value : "/";
+function pageDestination(value: string | null): "/" | "/goals" | "/tasks" | "/memory" | "/admin" {
+	return value === "/goals" || value === "/tasks" || value === "/memory" || value === "/admin" ? value : "/";
 }
 
 function redirect(response: ServerResponse, destination: string): void {

@@ -27,12 +27,24 @@ const batchLimit = 3;
 export const publicKeywordNotice =
 	"本轮已授权公开网页搜索与公开文件下载。搜索关键词、读取链接和下载链接只能包含公开信息，不得包含附件或来源会话中的非公开内容；无法剔除时，请用户用公开关键词重述。";
 
-export function searchAccess(text: string, authorized: () => boolean, signal: AbortSignal): SearchAccess | undefined {
+export const researchSearchBudget = { queries: 12, directory: 1, pages: 8, downloads: 4 };
+
+export function searchAccess(
+	text: string,
+	authorized: () => boolean,
+	signal: AbortSignal,
+	budget: { queries: number; directory: number; pages: number; downloads: number } = {
+		queries: queryLimit,
+		directory: 1,
+		pages: 4,
+		downloads: 2,
+	},
+): SearchAccess | undefined {
 	if (noNetwork.test(text)) return;
 	return {
 		authorized,
 		signal,
-		budget: { queries: queryLimit, directory: 1, pages: 4, downloads: 2 },
+		budget: { ...budget },
 		dispatched: new Set(),
 		readUrls: new Set(),
 		pageEvidence: new Map(),
