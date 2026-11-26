@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261126-reply-metadata-01` |
+| 当前发布 | `/opt/personal-assistant/releases/20261126-thread-row-actions-01` |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -444,3 +444,12 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（2 个队列）全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/reply-metadata-20261126T052257Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
 - 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active` 且按各自非 root 账号运行，近 5 分钟无错误日志，VPS 可用内存约 598 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；主账号、次账号及一个按需打开旁聊的队列迁移检查通过，隔离临时目录的模型和用时重启持久化探针通过。首页引用 `index-B9dliq32.js` 与 `index-DfrIIMAN.css`；公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、`/assets/index-B9dliq32.js` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-output-files-01` 后重启，不覆盖用户数据目录。新增列可空且旧版忽略这些列，无需还原数据库。
+
+## 36. 侧栏会话操作行内化上线
+
+- 2026-11-26 发布 `/opt/personal-assistant/releases/20261126-thread-row-actions-01`，上一版 `/opt/personal-assistant/releases/20261126-reply-metadata-01` 保留。按已确认 HTML Demo 将「延续到旁聊」「改名」「归档」从会话列表下方的公共操作区移入每条会话行右侧：当前会话始终显示，其他会话在悬停、键盘聚焦或选中后显示，主会话仅显示「延续到旁聊」；目标、长期记忆和管理后台仍隐藏这些会话专属操作。
+- [App.tsx](../web/app/App.tsx)、[Sidebar.tsx](../web/app/chat/Sidebar.tsx)、[ChatApp.tsx](../web/app/chat/ChatApp.tsx) 与 [chat.css](../web/app/chat/chat.css) 同步调整：对未选中会话执行改名或延续时先切换到目标会话，归档则直接归档目标会话而不打断当前会话。未修改后端、依赖、数据格式、systemd、Nginx、登录或模型配置。
+- 本地 `npm run check` 与 `npm run build:web` 通过；主会话、回复渲染和管理后台相关回归 44 项全部通过，包含新增的未选中会话操作目标、行内按钮几何、管理页隐藏及移动端切换用例。
+- 切换前与停服后均确认 `assistant`（7 个队列）与 `lxy`（2 个队列）全部空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/thread-row-actions-20261126T061613Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active` 且按各自非 root 账号运行，近 5 分钟无错误日志，VPS 可用内存约 600 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 与 `public /login` 均返回 `200`；首页引用包含行内操作样式与逻辑的 `index-CVqnsIlk.js` 与 `index-BPdZuqSd.css`。公网 `/`、`/goals`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、新版 JS/CSS 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261126-reply-metadata-01` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
