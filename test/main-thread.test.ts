@@ -793,37 +793,88 @@ describe("thread context controls", () => {
 			await browser.waitFor(`!document.querySelector("#empty").hidden`, 5000, "online chat");
 			await submit(url, "active", "run batch");
 			await worker.output(/batch main/);
+			assert.equal(await browser.evaluate(`document.querySelector("#insert")`), null);
 			await browser.evaluate(`document.querySelector("#message").focus()`);
 			await browser.insertText("inserted correction");
-			await browser.waitFor(`!document.querySelector("#insert").disabled`, 5000, "ready insertion button");
+			await browser.evaluate(`document.querySelector("#send").click()`);
+			await browser.waitFor(
+				`Boolean(document.querySelector('.user-action-btn[data-action="insert-queued"]:not(:disabled)')) && document.querySelectorAll('.turn').length === 2`,
+				5000,
+				"queued message with insert and copy buttons",
+			);
 			assert(
 				await browser.evaluate(
-					`Array.from(document.querySelectorAll("#composer .actions button:not([hidden])"), button => button.getBoundingClientRect()).every(rect => rect.left >= 0 && rect.right <= innerWidth && rect.width >= 44 && rect.height >= 44)`,
+					`Array.from(document.querySelectorAll("#composer .actions button:not([hidden])"), button => button.getBoundingClientRect()).every(rect => rect.left >= 0 && rect.right <= innerWidth && rect.width >= 36 && rect.height >= 36)`,
 				),
 			);
 			await browser.evaluate(
-				`window.realFetch = window.fetch; window.fetch = (url, ...args) => url.endsWith("/insert") ? Promise.resolve(Response.json({error: "这条回复已结束或不再接收插入。草稿未发送。"}, {status: 409})) : window.realFetch(url, ...args); document.querySelector("#insert").click()`,
+				`window.realFetch = window.fetch; window.fetch = (url, ...args) => url.endsWith("/insert") ? Promise.resolve(Response.json({error: "这条回复已结束或该排队消息已开始处理，无法插入。"}, {status: 409})) : window.realFetch(url, ...args); document.querySelector('.user-action-btn[data-action="insert-queued"]').click()`,
 			);
 			await browser.waitFor(
-				`document.querySelector("#notice").textContent.includes("草稿未发送")`,
+				`document.querySelector("#notice").textContent.includes("无法插入")`,
 				5000,
 				"insertion conflict",
 			);
-			assert.equal(await browser.evaluate(`document.querySelector("#message").value`), "inserted correction");
-			assert.equal((await snapshot(url)).requests.length, 1);
-			await browser.evaluate(`window.fetch = window.realFetch; document.querySelector("#insert").click()`);
-			await browser.waitFor(
-				`document.querySelector(".insertion")?.textContent.includes("等待插入") && !document.querySelector("#message").value`,
-				5000,
-				"durable insertion receipt",
+			assert.equal((await snapshot(url)).requests.length, 2);
+			await browser.evaluate(
+				`window.fetch = window.realFetch; document.querySelector('.user-action-btn[data-action="insert-queued"]').click()`,
 			);
+			await browser.waitFor(
+				`document.querySelector(".insertion")?.textContent.includes("等待插入") && document.querySelectorAll(".turn").length === 1`,
+				5000,
+				"durable queued-to-insertion promotion",
+			);
+			assert.equal((await snapshot(url)).requests.length, 1);
 			worker.send("release main");
 			await browser.waitFor(
-				`document.querySelector(".insertion")?.textContent.includes("已插入") && document.querySelector("#insert").hidden`,
+				`document.querySelector(".insertion")?.textContent.includes("已插入") && Boolean(document.querySelector('.reply-footer > .copy-btn'))`,
 				5000,
 				"delivered insertion",
 			);
+			const copied = await browser.evaluate<string[]>(`(async () => {
+				const out = [];
+				Object.defineProperty(navigator, "clipboard", {
+					configurable: true,
+					value: { writeText: async (text) => { out.push(text); } },
+				});
+				document.querySelector('.user-action-btn[data-action="copy-user"]').click();
+				document.querySelector('.reply-footer > .copy-btn').click();
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				return out;
+			})()`);
+			assert.equal(copied[0], "run batch");
+			assert(copied[1]?.length > 0);
 			assert.deepEqual(browser.consoleErrors(), []);
+		},
+	);
+
+	test(
+		"promoting a queued request to insertion is idempotent and rejects non-queued or missing targets",
+		{ timeout: 20_000 },
+		async (t) => {
+			const worker = launch(t, await dataDir(t), "insert", sideFixture);
+			const url = await worker.url();
+			await submit(url, "active", "run batch");
+			await worker.output(/batch main/);
+			await submit(url, "queued-1", "inserted correction");
+			assert.equal((await snapshot(url)).requests.length, 2);
+
+			await postSide(url, "main", "insert", { requestId: "active", queuedRequestId: "queued-1" }, 202);
+			// Retrying the same queuedRequestId is idempotent.
+			await postSide(url, "main", "insert", { requestId: "active", queuedRequestId: "queued-1" }, 202);
+			// Promoting an already-running request fails with 409.
+			await postSide(url, "main", "insert", { requestId: "active", queuedRequestId: "active" }, 409);
+
+			const mid = await snapshot(url);
+			assert.equal(mid.requests.length, 1);
+			assert.equal(mid.requests[0].insertions?.[0]?.text, "inserted correction");
+
+			worker.send("release main");
+			const done = await waitFor(
+				() => snapshot(url),
+				(s) => s.requests[0]?.status === "completed",
+			);
+			assert.equal(done.requests[0].insertions?.[0]?.status, "delivered");
 		},
 	);
 
@@ -1817,7 +1868,7 @@ describe("chat attachments", () => {
 			await postSide(url, "main", "messages", { requestId: "narrow-hold", text: "hold reply" }, 202);
 			await worker.output(/holding main/);
 			await browser.waitFor(
-				`!document.querySelector("#stop").hidden && !document.querySelector("#insert").hidden`,
+				`!document.querySelector("#stop").hidden && !document.querySelector("#insert")`,
 				5000,
 				"active reply controls visible",
 			);

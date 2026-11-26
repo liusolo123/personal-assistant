@@ -1,0 +1,1174 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="color-scheme" content="light dark" />
+		<title>排队消息插入与用户消息复制 Demo | 个人助理</title>
+		<style>
+			:root {
+				color-scheme: light dark;
+				--paper: #fff;
+				--surface: #f5f9ff;
+				--ink: #202734;
+				--muted: #505d70;
+				--line: #d7e3f0;
+				--accent: #4f78a6;
+				--input-line: #7b8ea6;
+				--composer-line: #cdd9e7;
+				--tint: #e5f0ff;
+				--focus: #2e63a0;
+				--action: #1262ca;
+				--action-ink: #fff;
+				--sidebar: #f6f8fc;
+				--warning: #b3382c;
+				--warning-tint: #fdf0ee;
+				--elevation: 0 2px 6px rgb(31 57 90 / 7%), 0 12px 28px -10px rgb(31 57 90 / 22%);
+				--float-shadow: 0 6px 16px 0 rgb(0 0 0 / 8%), 0 3px 6px -4px rgb(0 0 0 / 12%),
+					0 9px 28px 8px rgb(0 0 0 / 5%);
+				--chat-height: 100vh;
+				--touch: 44px;
+				font: 16px / 1.6 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+				background: var(--sidebar);
+				color: var(--ink);
+				-webkit-text-size-adjust: 100%;
+			}
+
+			@supports (height: 100dvh) {
+				:root {
+					--chat-height: 100dvh;
+				}
+			}
+
+			:root[data-theme="light"] {
+				color-scheme: light;
+			}
+
+			:root[data-theme="dark"] {
+				color-scheme: dark;
+				--paper: #161a21;
+				--surface: #1d242e;
+				--ink: #edf2f8;
+				--muted: #aab8cb;
+				--line: #303c4c;
+				--accent: #8eb9e8;
+				--input-line: #7187a2;
+				--composer-line: #3a4759;
+				--tint: #253951;
+				--focus: #a1caff;
+				--action: #8dc2ff;
+				--action-ink: #102441;
+				--sidebar: #12161d;
+				--warning: #ff9c8e;
+				--warning-tint: #381e1c;
+				--elevation: 0 2px 6px rgb(0 0 0 / 24%), 0 12px 28px -10px rgb(0 0 0 / 52%);
+				--float-shadow: 0 6px 16px 0 rgb(0 0 0 / 32%), 0 3px 6px -4px rgb(0 0 0 / 48%),
+					0 9px 28px 8px rgb(0 0 0 / 22%);
+			}
+
+			@media (prefers-color-scheme: dark) {
+				:root:not([data-theme="light"]) {
+					color-scheme: dark;
+					--paper: #161a21;
+					--surface: #1d242e;
+					--ink: #edf2f8;
+					--muted: #aab8cb;
+					--line: #303c4c;
+					--accent: #8eb9e8;
+					--input-line: #7187a2;
+					--composer-line: #3a4759;
+					--tint: #253951;
+					--focus: #a1caff;
+					--action: #8dc2ff;
+					--action-ink: #102441;
+					--sidebar: #12161d;
+					--warning: #ff9c8e;
+					--warning-tint: #381e1c;
+					--elevation: 0 2px 6px rgb(0 0 0 / 24%), 0 12px 28px -10px rgb(0 0 0 / 52%);
+					--float-shadow: 0 6px 16px 0 rgb(0 0 0 / 32%), 0 3px 6px -4px rgb(0 0 0 / 48%),
+						0 9px 28px 8px rgb(0 0 0 / 22%);
+				}
+			}
+
+			*,
+			*::before,
+			*::after {
+				box-sizing: border-box;
+			}
+
+			[hidden] {
+				display: none !important;
+			}
+
+			html,
+			body {
+				width: 100%;
+				height: var(--chat-height);
+				margin: 0;
+				overflow: hidden;
+				background: var(--paper);
+				color: var(--ink);
+			}
+
+			button,
+			textarea {
+				font: inherit;
+				color: inherit;
+			}
+
+			button {
+				cursor: pointer;
+				touch-action: manipulation;
+				user-select: none;
+				-webkit-tap-highlight-color: transparent;
+			}
+
+			button:disabled {
+				cursor: default;
+				opacity: 0.52;
+			}
+
+			:focus-visible {
+				outline: 2px solid var(--focus);
+				outline-offset: 2px;
+			}
+
+			.sr-only {
+				position: absolute;
+				width: 1px;
+				height: 1px;
+				padding: 0;
+				margin: -1px;
+				overflow: hidden;
+				clip-path: inset(50%);
+				white-space: nowrap;
+				border: 0;
+			}
+
+			.chat-shell {
+				height: var(--chat-height);
+				display: flex;
+				flex-direction: column;
+				position: relative;
+				background: var(--paper);
+			}
+
+			/* Floating topbar matching current production UI */
+			.topbar {
+				position: fixed;
+				top: max(12px, env(safe-area-inset-top));
+				left: max(16px, env(safe-area-inset-left));
+				right: max(16px, env(safe-area-inset-right));
+				z-index: 20;
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 10px;
+				pointer-events: none;
+			}
+
+			.topbar-left,
+			.topbar-right {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				pointer-events: auto;
+			}
+
+			.float-pill {
+				display: inline-flex;
+				align-items: center;
+				gap: 8px;
+				min-height: 38px;
+				padding: 0 13px;
+				border: 1px solid var(--line);
+				border-radius: 999px;
+				background: var(--paper);
+				color: var(--ink);
+				font-size: 0.875rem;
+				font-weight: 600;
+				box-shadow: var(--float-shadow);
+			}
+
+			.float-icon-btn {
+				width: 38px;
+				height: 38px;
+				padding: 0;
+				display: grid;
+				place-items: center;
+				border: 1px solid var(--line);
+				border-radius: 50%;
+				background: var(--paper);
+				color: var(--muted);
+				box-shadow: var(--float-shadow);
+			}
+
+			.float-pill-btn {
+				display: inline-flex;
+				align-items: center;
+				gap: 6px;
+				min-height: 36px;
+				padding: 0 12px;
+				border: 1px solid var(--line);
+				border-radius: 999px;
+				background: var(--paper);
+				color: var(--muted);
+				font-size: 0.8125rem;
+				font-weight: 500;
+				box-shadow: var(--float-shadow);
+			}
+
+			.float-pill-btn:hover {
+				background: var(--surface);
+				color: var(--ink);
+			}
+
+			.status-dot {
+				width: 8px;
+				height: 8px;
+				border-radius: 50%;
+				background: #22a06b;
+				flex: none;
+			}
+
+			.chat-main {
+				flex: 1 1 auto;
+				min-height: 0;
+				display: grid;
+				grid-template-rows: minmax(0, 1fr) auto;
+			}
+
+			.history {
+				overflow-y: auto;
+				padding: 72px max(20px, env(safe-area-inset-right)) 28px max(20px, env(safe-area-inset-left));
+			}
+
+			.history-inner {
+				max-width: 48rem;
+				margin-inline: auto;
+			}
+
+			.demo-banner {
+				margin-bottom: 18px;
+				padding: 10px 14px;
+				border: 1px solid var(--line);
+				border-radius: 12px;
+				background: var(--surface);
+				color: var(--muted);
+				font-size: 0.8125rem;
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				justify-content: space-between;
+				gap: 8px 12px;
+			}
+
+			.demo-banner strong {
+				color: var(--ink);
+				font-weight: 600;
+			}
+
+			.demo-controls {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				gap: 6px;
+			}
+
+			.demo-chip {
+				min-height: 28px;
+				padding: 0 10px;
+				border: 1px solid var(--line);
+				border-radius: 999px;
+				background: var(--paper);
+				color: var(--ink);
+				font-size: 0.75rem;
+				font-weight: 500;
+			}
+
+			.demo-chip:hover {
+				border-color: var(--focus);
+				color: var(--focus);
+			}
+
+			.messages {
+				list-style: none;
+				margin: 0;
+				padding: 0;
+				display: grid;
+				gap: 22px;
+			}
+
+			.turn {
+				min-width: 0;
+				display: grid;
+				gap: 12px;
+			}
+
+			.turn + .turn {
+				border-top: 1px solid var(--line);
+				padding-top: 20px;
+			}
+
+			/* User message block */
+			.user {
+				justify-self: end;
+				min-width: 0;
+				max-width: min(85%, 62ch);
+				display: flex;
+				flex-direction: column;
+				align-items: flex-end;
+			}
+
+			.meta {
+				margin: 0 0 6px;
+				color: var(--muted);
+				font-size: 0.8125rem;
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				font-variant-numeric: tabular-nums;
+			}
+
+			.user .meta {
+				justify-content: flex-end;
+				flex-wrap: wrap;
+			}
+
+			.state[data-status="running"] {
+				color: var(--focus);
+				font-weight: 600;
+			}
+
+			.state[data-status="queued"] {
+				color: var(--accent);
+				font-weight: 600;
+			}
+
+			.copy {
+				margin: 0;
+				overflow-wrap: anywhere;
+				white-space: pre-wrap;
+				line-height: 1.7;
+			}
+
+			.user .copy,
+			.insertion .copy {
+				background: var(--tint);
+				padding: 10px 14px;
+				border-radius: 16px 16px 5px 16px;
+			}
+
+			/* NEW: User message footer actions at bottom-right under bubble */
+			.user-actions {
+				display: flex;
+				align-items: center;
+				justify-content: flex-end;
+				gap: 4px;
+				margin-top: 4px;
+				min-height: 26px;
+			}
+
+			.user-action-btn {
+				display: inline-flex;
+				align-items: center;
+				gap: 4px;
+				min-height: 26px;
+				padding: 0 7px;
+				border: 0;
+				border-radius: 6px;
+				background: var(--paper);
+				color: var(--muted);
+				font-size: 0.75rem;
+				font-weight: 500;
+				line-height: 1.5;
+				transition: background-color 140ms ease, color 140ms ease;
+			}
+
+			.user-action-btn svg {
+				width: 13px;
+				height: 13px;
+				flex: none;
+			}
+
+			.user-action-btn:hover:not(:disabled) {
+				background: var(--surface);
+				color: var(--ink);
+			}
+
+			.user-action-btn.is-insert {
+				color: var(--focus);
+				font-weight: 600;
+			}
+
+			.user-action-btn.is-insert:hover:not(:disabled) {
+				background: var(--tint);
+				color: var(--action);
+			}
+
+			.user-action-btn.is-copied {
+				color: var(--focus);
+			}
+
+			/* Mid-turn inserted bubble inside assistant reply */
+			.insertion {
+				width: fit-content;
+				max-width: 90%;
+				margin-block: 10px;
+				margin-inline-start: auto;
+				display: flex;
+				flex-direction: column;
+				align-items: flex-end;
+			}
+
+			.reply .insertion .meta {
+				justify-content: flex-end;
+				margin-bottom: 5px;
+			}
+
+			/* Assistant reply block */
+			.reply {
+				display: grid;
+				grid-template-columns: minmax(0, 1fr);
+				gap: 8px;
+				max-width: 72ch;
+				min-width: 0;
+			}
+
+			.reply-head > .meta {
+				margin: 0;
+				font-size: 0.875rem;
+				font-weight: 650;
+				color: var(--ink);
+			}
+
+			.reply-text p {
+				margin: 0 0 12px;
+			}
+
+			.reply-text p:last-child {
+				margin-bottom: 0;
+			}
+
+			.reply-activity {
+				display: inline-flex;
+				align-items: center;
+				gap: 8px;
+				color: var(--muted);
+				font-size: 0.8125rem;
+				margin-top: 2px;
+			}
+
+			.reply-activity-dot {
+				width: 8px;
+				height: 8px;
+				border-radius: 50%;
+				background: var(--focus);
+				animation: pulse 1.2s ease-in-out infinite;
+			}
+
+			@keyframes pulse {
+				0%,
+				100% {
+					opacity: 0.35;
+					transform: scale(0.85);
+				}
+				50% {
+					opacity: 1;
+					transform: scale(1);
+				}
+			}
+
+			.reply-footer {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 12px;
+				min-height: 28px;
+				margin-top: 2px;
+			}
+
+			.reply-footer > .copy-btn {
+				flex: none;
+				display: inline-flex;
+				align-items: center;
+				gap: 4px;
+				min-height: 26px;
+				padding: 0 7px;
+				border: 0;
+				border-radius: 6px;
+				background: var(--paper);
+				color: var(--muted);
+				font-size: 0.75rem;
+				font-weight: 500;
+				line-height: 1.5;
+				transition: background-color 140ms ease, color 140ms ease;
+			}
+
+			.reply-footer > .copy-btn svg {
+				width: 13px;
+				height: 13px;
+				flex: none;
+			}
+
+			.reply-footer > .copy-btn:hover:not(:disabled) {
+				background: var(--surface);
+				color: var(--ink);
+			}
+
+			.reply-footer > .copy-btn.is-copied {
+				color: var(--focus);
+			}
+
+			.reply-meta {
+				display: flex;
+				align-items: center;
+				justify-content: flex-end;
+				gap: 10px;
+				min-width: 0;
+				color: var(--muted);
+				font-size: 0.75rem;
+			}
+
+			.reply-duration {
+				font-variant-numeric: tabular-nums;
+				white-space: nowrap;
+			}
+
+			/* Composer footer */
+			.footer {
+				padding: 8px max(20px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom))
+					max(20px, env(safe-area-inset-left));
+				background: var(--paper);
+			}
+
+			.footer-inner {
+				max-width: 48rem;
+				margin-inline: auto;
+			}
+
+			#composer {
+				display: grid;
+				grid-template-columns: minmax(0, 1fr);
+				align-items: end;
+				gap: 4px;
+				padding: 7px;
+				border: 1px solid var(--composer-line);
+				border-radius: 20px;
+				background: var(--paper);
+				box-shadow: var(--elevation);
+			}
+
+			#composer:focus-within {
+				border-color: var(--focus);
+				box-shadow:
+					0 0 0 2px color-mix(in srgb, var(--focus) 22%, transparent),
+					var(--elevation);
+			}
+
+			#message {
+				width: 100%;
+				min-width: 0;
+				margin: 0;
+				padding: 10px 8px;
+				border: 0;
+				background: transparent;
+				color: var(--ink);
+				font-size: 16px;
+				line-height: 24px;
+				resize: none;
+				min-height: var(--touch);
+				max-height: 110px;
+				caret-color: var(--focus);
+			}
+
+			#message::placeholder {
+				color: var(--muted);
+			}
+
+			#message:focus,
+			#message:focus-visible {
+				outline: none;
+			}
+
+			.actions {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				justify-content: flex-end;
+				gap: 6px;
+			}
+
+			.actions-left {
+				display: flex;
+				align-items: center;
+				gap: 4px;
+				margin-inline-end: auto;
+			}
+
+			.attachment-picker {
+				width: 36px;
+				height: 36px;
+				border: 0;
+				border-radius: 50%;
+				background: transparent;
+				color: var(--muted);
+				display: grid;
+				place-items: center;
+			}
+
+			.attachment-picker:hover {
+				background: var(--surface);
+				color: var(--ink);
+			}
+
+			.attachment-picker svg {
+				width: 19px;
+				height: 19px;
+			}
+
+			.model-badge {
+				display: inline-flex;
+				align-items: center;
+				gap: 6px;
+				min-height: 36px;
+				padding: 0 11px;
+				border-radius: 999px;
+				border: 1px solid var(--line);
+				background: var(--surface);
+				color: var(--ink);
+				font-size: 0.8125rem;
+				font-weight: 500;
+			}
+
+			.stop {
+				display: inline-flex;
+				align-items: center;
+				gap: 6px;
+				min-height: 36px;
+				padding: 0 12px;
+				border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--line));
+				border-radius: 999px;
+				background: var(--warning-tint);
+				color: var(--warning);
+				font-size: 0.8125rem;
+				font-weight: 600;
+			}
+
+			.stop svg {
+				width: 13px;
+				height: 13px;
+			}
+
+			.send {
+				width: 36px;
+				height: 36px;
+				border: 0;
+				border-radius: 50%;
+				background: var(--action);
+				color: var(--action-ink);
+				display: grid;
+				place-items: center;
+			}
+
+			.send svg {
+				width: 18px;
+				height: 18px;
+			}
+
+			.composer-hint {
+				margin: 6px 8px 0;
+				font-size: 0.75rem;
+				color: var(--muted);
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 8px;
+			}
+
+			@media (max-width: 600px) {
+				.history {
+					padding-inline: 14px;
+				}
+				.footer {
+					padding-inline: 12px;
+				}
+				.user {
+					max-width: 92%;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<div class="chat-shell">
+			<header class="topbar">
+				<div class="topbar-left">
+					<button type="button" class="float-icon-btn" aria-label="展开侧边栏">
+						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+							<path d="M4 6h16M4 12h16M4 18h16" />
+						</svg>
+					</button>
+					<span class="float-pill">主会话</span>
+				</div>
+				<div class="topbar-right">
+					<button type="button" id="theme-toggle" class="float-pill-btn">切换深色</button>
+					<span class="float-pill">
+						<span class="status-dot" aria-hidden="true"></span>
+						<span>已连接</span>
+					</span>
+				</div>
+			</header>
+
+			<main class="chat-main">
+				<div id="history" class="history">
+					<div class="history-inner">
+						<div class="demo-banner">
+							<div>
+								<strong>交互演示：</strong>回复中直接发送默认为<strong>排队中</strong>；点击排队卡片下方右端<strong>插入</strong>可转入当前回复，所有用户消息下方右端均有<strong>复制</strong>按钮。
+							</div>
+							<div class="demo-controls">
+								<button type="button" id="btn-finish-turn" class="demo-chip">模拟当前回复完成</button>
+								<button type="button" id="btn-reset" class="demo-chip">重置演示</button>
+							</div>
+						</div>
+
+						<ol id="messages" class="messages" aria-label="对话历史"></ol>
+					</div>
+				</div>
+
+				<footer class="footer">
+					<div class="footer-inner">
+						<form id="composer">
+							<label class="sr-only" for="message">消息</label>
+							<textarea
+								id="message"
+								rows="1"
+								placeholder="发消息给助理（回复进行中发送将默认排队）"
+								maxlength="20000"
+							></textarea>
+							<div class="actions">
+								<div class="actions-left">
+									<button type="button" class="attachment-picker" aria-label="添加附件" title="添加附件">
+										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+											<path d="m21.4 11.6-8.9 8.9a5.7 5.7 0 0 1-8-8l9.6-9.6a3.8 3.8 0 0 1 5.4 5.4L9.8 18a1.9 1.9 0 0 1-2.7-2.7l8.9-8.9" />
+										</svg>
+									</button>
+									<span class="model-badge">DeepSeek V4.1 Flash</span>
+								</div>
+
+								<!-- 原 #insert 按钮已移除，输入框仅保留停止回复与发送 -->
+								<button type="button" id="stop" class="stop">
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+										<rect x="6" y="6" width="12" height="12" rx="1" />
+									</svg>
+									<span>停止回复</span>
+								</button>
+
+								<button type="submit" id="send" class="send" aria-label="发送消息" title="发送消息">
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+										<path d="M12 19V5m-7 7 7-7 7 7" />
+									</svg>
+								</button>
+							</div>
+						</form>
+						<div class="composer-hint">
+							<span id="hint-text">当前正在生成回复：发出的消息会先进入排队，可在卡片下方右端点击「插入」介入本轮回复。</span>
+						</div>
+					</div>
+				</footer>
+			</main>
+		</div>
+
+		<script>
+			const COPY_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+			const CHECK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
+			const INSERT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`;
+
+			const STATUS_LABELS = {
+				completed: "已完成",
+				running: "回复中",
+				queued: "排队中",
+				interrupted: "已中断",
+			};
+
+			function initialTurns() {
+				return [
+					{
+						id: "req-1",
+						time: "11/26 15:17",
+						status: "completed",
+						userText: "嗯，我现在打算出去晒会太阳，不过晚上还是要跑步的",
+						replies: [
+							"去吧，晒十五到二十分钟就够，别晒到发困。\n\n晚上跑步照常——天气好、气温合适，19:30 出门正合适。提醒一句：既然加了一趟跑，18:00 那顿就吃得清淡点，七分饱，别让胃拖后腿。\n\n回来告诉我跑了多少。",
+						],
+						insertions: [],
+						modelName: "DeepSeek V4.1 Flash",
+						duration: "用时 1.8 秒",
+					},
+					{
+						id: "req-2",
+						time: "11/26 16:29",
+						status: "running",
+						acceptingSteer: true,
+						userText: "帮我整理一份这周的跑步复盘，顺便给下周配速提点建议",
+						replies: [
+							"好的，我先核对一下本周已记录的训练数据，按跑量、配速稳定性和恢复节奏给你拆成三块来看……",
+						],
+						insertions: [],
+						activity: "正在查询本周训练记录…",
+					},
+					{
+						id: "req-3",
+						time: "11/26 16:30",
+						status: "queued",
+						userText: "对了，把周四那次间歇跑的心率区间也顺带分析一下",
+						replies: [],
+						insertions: [],
+					},
+				];
+			}
+
+			let turns = initialTurns();
+			let nextSeq = 4;
+			let copiedKey = null;
+			let copyTimer = null;
+
+			const messagesEl = document.getElementById("messages");
+			const historyEl = document.getElementById("history");
+			const composerEl = document.getElementById("composer");
+			const textareaEl = document.getElementById("message");
+			const stopBtn = document.getElementById("stop");
+			const sendBtn = document.getElementById("send");
+			const hintTextEl = document.getElementById("hint-text");
+			const finishBtn = document.getElementById("btn-finish-turn");
+			const resetBtn = document.getElementById("btn-reset");
+			const themeToggleBtn = document.getElementById("theme-toggle");
+
+			function getRunningTurn() {
+				return turns.find((t) => t.status === "running") || null;
+			}
+
+			function formatNow() {
+				const now = new Date();
+				const pad = (n) => String(n).padStart(2, "0");
+				return `${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+			}
+
+			async function copyText(key, text) {
+				try {
+					if (navigator.clipboard && navigator.clipboard.writeText) {
+						await navigator.clipboard.writeText(text);
+					}
+				} catch {
+					// Fallback ignored in local file demo
+				}
+				copiedKey = key;
+				render();
+				clearTimeout(copyTimer);
+				copyTimer = setTimeout(() => {
+					if (copiedKey === key) {
+						copiedKey = null;
+						render();
+					}
+				}, 1500);
+			}
+
+			function promoteQueuedToInsert(queuedId) {
+				const running = getRunningTurn();
+				if (!running || !running.acceptingSteer) return;
+				const idx = turns.findIndex((t) => t.id === queuedId && t.status === "queued");
+				if (idx === -1) return;
+				const [queued] = turns.splice(idx, 1);
+
+				running.insertions.push({
+					id: `ins-${queued.id}`,
+					time: queued.time,
+					text: queued.userText,
+					afterReplies: running.replies.length,
+				});
+				running.activity = "已接收插入内容，正在结合补充信息继续回复…";
+				render();
+
+				setTimeout(() => {
+					if (running.status !== "running") return;
+					running.replies.push(
+						`收到补充，我把你刚插入的「${queued.userText}」一并纳入当前复盘：\n\n周四间歇跑高强度段心率落在 172–178 bpm，恢复段回落偏慢，下周建议把慢跑配速再放松 10–15 秒/公里。`
+					);
+					running.activity = "正在整理下周配速建议…";
+					render();
+					scrollToBottom();
+				}, 700);
+			}
+
+			function completeRunningTurn(interrupted = false) {
+				const running = getRunningTurn();
+				if (!running) return;
+				running.status = interrupted ? "interrupted" : "completed";
+				running.acceptingSteer = false;
+				running.activity = "";
+				if (!interrupted) {
+					if (running.replies.length === 1) {
+						running.replies.push(
+							"整体来看，本周有氧底子很稳，下周维持 3 次轻松跑 + 1 次节奏跑即可，注意控制晚跑前晚餐分量。"
+						);
+					}
+					running.modelName = "DeepSeek V4.1 Flash";
+					running.duration = "用时 3.4 秒";
+				}
+				// Start next queued turn automatically if present
+				const nextQueued = turns.find((t) => t.status === "queued");
+				if (nextQueued && !interrupted) {
+					nextQueued.status = "running";
+					nextQueued.acceptingSteer = true;
+					nextQueued.replies = ["好的，接着处理这条排队消息……"];
+					nextQueued.activity = "正在思考…";
+				}
+				render();
+				scrollToBottom();
+			}
+
+			function scrollToBottom() {
+				requestAnimationFrame(() => {
+					historyEl.scrollTop = historyEl.scrollHeight;
+				});
+			}
+
+			function renderParagraphs(text) {
+				return text
+					.split(/\n{2,}/)
+					.map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
+					.join("");
+			}
+
+			function escapeHtml(str) {
+				return str
+					.replace(/&/g, "&amp;")
+					.replace(/</g, "&lt;")
+					.replace(/>/g, "&gt;")
+					.replace(/"/g, "&quot;");
+			}
+
+			function render() {
+				const running = getRunningTurn();
+				const canSteer = Boolean(running && running.acceptingSteer);
+
+				stopBtn.hidden = !running;
+				finishBtn.disabled = !running;
+				sendBtn.disabled = !textareaEl.value.trim();
+				hintTextEl.textContent = running
+					? "当前正在生成回复：发出的消息会先进入排队，可在卡片下方右端点击「插入」介入本轮回复。"
+					: "当前空闲：发送的消息会立即开始回复。";
+
+				messagesEl.innerHTML = turns
+					.map((turn) => {
+						const showInsert = turn.status === "queued" && canSteer;
+						const userCopyKey = `user:${turn.id}`;
+						const isUserCopied = copiedKey === userCopyKey;
+
+						const replyCopyKey = `reply:${turn.id}`;
+						const isReplyCopied = copiedKey === replyCopyKey;
+						const hasReply = turn.replies.length > 0 || Boolean(turn.activity) || turn.insertions.length > 0;
+
+						let replyBodyHtml = "";
+						for (let i = 0; i <= turn.replies.length; i++) {
+							const insBefore = turn.insertions.filter((item) => item.afterReplies === i);
+							for (const ins of insBefore) {
+								const insCopyKey = `ins:${ins.id}`;
+								const isInsCopied = copiedKey === insCopyKey;
+								replyBodyHtml += `
+									<div class="insertion">
+										<p class="meta">
+											<time>${escapeHtml(ins.time)}</time>
+											<span>已插入当前回复</span>
+										</p>
+										<p class="copy">${escapeHtml(ins.text)}</p>
+										<div class="user-actions">
+											<button
+												type="button"
+												class="user-action-btn ${isInsCopied ? "is-copied" : ""}"
+												data-action="copy-insertion"
+												data-key="${insCopyKey}"
+												data-text="${escapeHtml(ins.text)}"
+												aria-label="复制这条插入消息"
+											>
+												${isInsCopied ? CHECK_ICON : COPY_ICON}
+												<span>${isInsCopied ? "已复制" : "复制"}</span>
+											</button>
+										</div>
+									</div>
+								`;
+							}
+							if (turn.replies[i]) {
+								replyBodyHtml += renderParagraphs(turn.replies[i]);
+							}
+						}
+
+						return `
+							<li class="turn" data-id="${turn.id}">
+								<div class="user">
+									<p class="meta">
+										<time>${escapeHtml(turn.time)}</time>
+										<span class="state" data-status="${turn.status}">${STATUS_LABELS[turn.status]}</span>
+									</p>
+									<p class="copy">${escapeHtml(turn.userText)}</p>
+									<div class="user-actions">
+										${
+											showInsert
+												? `<button
+														type="button"
+														class="user-action-btn is-insert"
+														data-action="insert"
+														data-id="${turn.id}"
+														aria-label="插入当前回复"
+														title="将这条排队消息插入当前回复"
+													>
+														${INSERT_ICON}
+														<span>插入</span>
+													</button>`
+												: ""
+										}
+										<button
+											type="button"
+											class="user-action-btn ${isUserCopied ? "is-copied" : ""}"
+											data-action="copy-user"
+											data-key="${userCopyKey}"
+											data-id="${turn.id}"
+											aria-label="复制这条消息"
+											title="复制消息"
+										>
+											${isUserCopied ? CHECK_ICON : COPY_ICON}
+											<span>${isUserCopied ? "已复制" : "复制"}</span>
+										</button>
+									</div>
+								</div>
+
+								${
+									hasReply
+										? `<div class="reply">
+												<div class="reply-head">
+													<p class="meta">助理</p>
+												</div>
+												<div class="reply-text">${replyBodyHtml}</div>
+												${
+													turn.activity
+														? `<output class="reply-activity">
+																<span class="reply-activity-dot" aria-hidden="true"></span>
+																<span>${escapeHtml(turn.activity)}</span>
+															</output>`
+														: ""
+												}
+												${
+													turn.status === "completed"
+														? `<div class="reply-footer">
+																<button
+																	type="button"
+																	class="copy-btn ${isReplyCopied ? "is-copied" : ""}"
+																	data-action="copy-reply"
+																	data-key="${replyCopyKey}"
+																	data-id="${turn.id}"
+																	aria-label="复制这条助理回复"
+																	title="复制回复"
+																>
+																	${isReplyCopied ? CHECK_ICON : COPY_ICON}
+																	<span>${isReplyCopied ? "已复制" : "复制"}</span>
+																</button>
+																<div class="reply-meta">
+																	<span>${escapeHtml(turn.modelName || "")}</span>
+																	<span class="reply-duration">${escapeHtml(turn.duration || "")}</span>
+																</div>
+															</div>`
+														: ""
+												}
+											</div>`
+										: ""
+								}
+							</li>
+						`;
+					})
+					.join("");
+			}
+
+			messagesEl.addEventListener("click", (event) => {
+				const btn = event.target.closest("button[data-action]");
+				if (!btn) return;
+				const action = btn.dataset.action;
+				if (action === "insert") {
+					promoteQueuedToInsert(btn.dataset.id);
+				} else if (action === "copy-user") {
+					const turn = turns.find((t) => t.id === btn.dataset.id);
+					if (turn) copyText(btn.dataset.key, turn.userText);
+				} else if (action === "copy-insertion") {
+					copyText(btn.dataset.key, btn.dataset.text || "");
+				} else if (action === "copy-reply") {
+					const turn = turns.find((t) => t.id === btn.dataset.id);
+					if (turn) copyText(btn.dataset.key, turn.replies.join("\n\n"));
+				}
+			});
+
+			composerEl.addEventListener("submit", (event) => {
+				event.preventDefault();
+				const text = textareaEl.value.trim();
+				if (!text) return;
+				const running = getRunningTurn();
+				const id = `req-${nextSeq++}`;
+				if (running) {
+					// 回复中发送：默认直接发出并进入排队
+					turns.push({
+						id,
+						time: formatNow(),
+						status: "queued",
+						userText: text,
+						replies: [],
+						insertions: [],
+					});
+				} else {
+					turns.push({
+						id,
+						time: formatNow(),
+						status: "running",
+						acceptingSteer: true,
+						userText: text,
+						replies: ["好的，我来处理这个问题……"],
+						insertions: [],
+						activity: "正在思考…",
+					});
+				}
+				textareaEl.value = "";
+				render();
+				scrollToBottom();
+			});
+
+			textareaEl.addEventListener("input", () => {
+				sendBtn.disabled = !textareaEl.value.trim();
+			});
+
+			textareaEl.addEventListener("keydown", (event) => {
+				if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+					event.preventDefault();
+					composerEl.requestSubmit();
+				}
+			});
+
+			stopBtn.addEventListener("click", () => completeRunningTurn(true));
+			finishBtn.addEventListener("click", () => completeRunningTurn(false));
+			resetBtn.addEventListener("click", () => {
+				turns = initialTurns();
+				nextSeq = 4;
+				copiedKey = null;
+				textareaEl.value = "";
+				render();
+			});
+
+			themeToggleBtn.addEventListener("click", () => {
+				const root = document.documentElement;
+				const isDark =
+					root.dataset.theme === "dark" ||
+					(!root.dataset.theme && window.matchMedia("(prefers-color-scheme: dark)").matches);
+				root.dataset.theme = isDark ? "light" : "dark";
+				themeToggleBtn.textContent = isDark ? "切换深色" : "切换浅色";
+			});
+
+			render();
+		</script>
+	</body>
+</html>

@@ -31,12 +31,10 @@ type ComposerProps = {
 	inputText: string;
 	fileDraft: FileDraft | null;
 	draftOpen: boolean;
-	insertionTarget: string | null;
 	activeId: string | null;
 	stoppingId: string | null;
 	sendDisabled: boolean;
 	pickerDisabled: boolean;
-	insertDisabled: boolean;
 	stopDisabled: boolean;
 	hasPending: boolean;
 	notice: string;
@@ -52,7 +50,6 @@ type ComposerProps = {
 	onAddFiles: (files: File[]) => void;
 	onToggleDraftOpen: (open: boolean) => void;
 	onRemoveDraftItem: (item: StagedFileItem) => void;
-	onInsert: () => void;
 	onStop: () => void;
 	onSelectModel: (modelKey: string, thinkingLevel?: ThinkingLevel) => void;
 };
@@ -63,12 +60,10 @@ export function Composer({
 	inputText,
 	fileDraft,
 	draftOpen,
-	insertionTarget,
 	activeId,
 	stoppingId,
 	sendDisabled,
 	pickerDisabled,
-	insertDisabled,
 	stopDisabled,
 	hasPending,
 	notice,
@@ -84,7 +79,6 @@ export function Composer({
 	onAddFiles,
 	onToggleDraftOpen,
 	onRemoveDraftItem,
-	onInsert,
 	onStop,
 	onSelectModel,
 }: ComposerProps) {
@@ -184,7 +178,7 @@ export function Composer({
 				<form
 					id="composer"
 					hidden={archived}
-					data-stacked={showModelControl || insertionTarget !== null || Boolean(activeId) ? "true" : undefined}
+					data-stacked={showModelControl || Boolean(activeId) ? "true" : undefined}
 					onSubmit={onSubmit}
 				>
 					<label className="sr-only" htmlFor="message">
@@ -369,17 +363,6 @@ export function Composer({
 								</div>
 							)}
 						</div>
-
-						<button
-							type="button"
-							id="insert"
-							className="btn btn-subtle"
-							hidden={insertionTarget === null}
-							disabled={insertDisabled}
-							onClick={onInsert}
-						>
-							插入当前回复
-						</button>
 
 						<button
 							type="button"

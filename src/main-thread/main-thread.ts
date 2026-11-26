@@ -56,6 +56,7 @@ export type SnapshotOptions = { before?: number; limit?: number; maxBytes?: numb
 
 export type MainEvent =
 	| { type: "request"; data: ReturnType<typeof visibleRequest> }
+	| { type: "request-removed"; data: { requestId: string } }
 	| { type: "delta"; data: { requestId: string; text: string } }
 	| { type: "activity"; data: { requestId: string; label: string | null } }
 	| { type: "attachment-deleted"; data: { id: string } }
@@ -307,6 +308,29 @@ export class MainThread {
 		active.publishTurn?.();
 		if ((await active.session.steer(input.text).catch(() => undefined)) !== "queued") {
 			active.pending = active.pending.filter(({ insertId }) => insertId !== input.insertId);
+		}
+		return true;
+	}
+
+	async insertQueued(requestId: string, queuedRequestId: string): Promise<boolean> {
+		this.#checkFile();
+		const prior = this.#store.getInsert(queuedRequestId);
+		if (prior) return prior.requestId === requestId;
+		const active = this.#active;
+		if (!active || active.requestId !== requestId || !active.accepting) return false;
+		const promoted = this.#store.promoteQueuedToInsert(requestId, queuedRequestId);
+		if (!promoted) return false;
+		this.#searchGrants.delete(queuedRequestId);
+		active.pending.push({
+			insertId: promoted.insertId,
+			text: promoted.text,
+			receivedAt: promoted.receivedAt,
+		});
+		this.#publish({ type: "request-removed", data: { requestId: queuedRequestId } });
+		active.publishTurn?.();
+		this.#options.onStatusChange?.(false);
+		if ((await active.session.steer(promoted.text).catch(() => undefined)) !== "queued") {
+			active.pending = active.pending.filter(({ insertId }) => insertId !== promoted.insertId);
 		}
 		return true;
 	}

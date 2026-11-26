@@ -91,7 +91,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 	const [inputText, setInputText] = useState("");
 	const [pending, setPending] = useState<PendingSubmission | null>(() => readStoredPending(readStoredThreadId()));
 	const [submitting, setSubmitting] = useState(false);
-	const [inserting, setInserting] = useState(false);
+	const [insertingId, setInsertingId] = useState<string | null>(null);
 	const [fileDraft, setFileDraft] = useState<FileDraft | null>(null);
 	const [draftOpen, setDraftOpen] = useState(true);
 	const [draggingFiles, setDraggingFiles] = useState(false);
@@ -99,7 +99,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 	const [panelNotice, setPanelNotice] = useState("");
 	const [announcement, setAnnouncement] = useState("");
 	const [showLatest, setShowLatest] = useState(false);
-	const [copiedId, setCopiedId] = useState<string | null>(null);
+	const [copiedKey, setCopiedKey] = useState<string | null>(null);
 	const [modelsState, setModelsState] = useState<PublicModelsState>({ defaultModelKey: null, models: [] });
 	const [modelSelection, setModelSelection] = useState<ThreadModelSelection | undefined>(undefined);
 	const [modelBusy, setModelBusy] = useState(false);
@@ -143,9 +143,6 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 	const draftsMapRef = useRef(new Map<string, string>());
 	const fileDraftsMapRef = useRef(new Map<string, FileDraft>());
 	const pendingMapRef = useRef(new Map<string, PendingSubmission | null>());
-	const insertAttemptsRef = useRef(
-		new Map<string, { body: { requestId: string; text: string; insertId: string }; sending: boolean }>(),
-	);
 	const deltaBufferRef = useRef<{ requestId: string; text: string; timer: number | undefined } | null>(null);
 	const proposalLoadRef = useRef(0);
 	const loadedOlderRef = useRef(false);
@@ -294,7 +291,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 			setInsertionTarget(null);
 			setProposals({});
 			setSubmitting(false);
-			setInserting(false);
+			setInsertingId(null);
 			setInputText(draftsMapRef.current.get(id) ?? "");
 			const stored = pendingMapRef.current.has(id) ? (pendingMapRef.current.get(id) ?? null) : readStoredPending(id);
 			setPending(stored);
@@ -472,6 +469,12 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 				}
 			};
 
+			const onRequestRemoved = (event: MessageEvent<string>) => {
+				if (stream !== nextStream) return;
+				const { requestId } = JSON.parse(event.data) as { requestId: string };
+				setRequests((prev) => prev.filter((item) => item.requestId !== requestId));
+			};
+
 			const onDelta = (event: MessageEvent<string>) => {
 				if (stream !== nextStream) return;
 				const { requestId, text } = JSON.parse(event.data) as { requestId: string; text: string };
@@ -561,6 +564,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 
 			nextStream.addEventListener("snapshot", onSnapshot);
 			nextStream.addEventListener("request", onRequest);
+			nextStream.addEventListener("request-removed", onRequestRemoved);
 			nextStream.addEventListener("delta", onDelta);
 			nextStream.addEventListener("activity", onActivity);
 			nextStream.addEventListener("attachment-deleted", onAttachmentDeleted);
@@ -785,21 +789,10 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 		!ready ||
 		archived ||
 		Boolean(pending) ||
-		inserting ||
 		Boolean(fileDraft?.sending) ||
 		(!inputText.trim() && !(fileDraft && fileDraft.items.length > 0));
 
-	const pickerDisabled = !ready || archived || Boolean(pending) || inserting || Boolean(fileDraft?.sending);
-
-	const insertDisabled =
-		!ready ||
-		archived ||
-		Boolean(pending) ||
-		inserting ||
-		Boolean(fileDraft && fileDraft.items.length > 0) ||
-		!inputText.trim() ||
-		connectionState !== "online" ||
-		stoppingId === insertionTarget;
+	const pickerDisabled = !ready || archived || Boolean(pending) || Boolean(fileDraft?.sending);
 
 	const stopDisabled = connectionState !== "online" || (activeId !== null && stoppingId === activeId);
 
@@ -941,40 +934,46 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 		}
 	}
 
-	async function handleInsert() {
-		if (insertDisabled || !insertionTarget) return;
-		const id = currentIdRef.current;
-		const selected = selectionRef.current;
-		const requestId = insertionTarget;
-		const text = inputText;
-		let attempt = insertAttemptsRef.current.get(id);
-		if (attempt?.body.requestId !== requestId || attempt?.body.text !== text) {
-			attempt = { body: { requestId, text, insertId: newToken() }, sending: false };
-			insertAttemptsRef.current.set(id, attempt);
-		}
-		attempt.sending = true;
-		setInserting(true);
-		setNotice("");
-		try {
-			const response = await postJson(`${threadApiPath(id)}/insert`, attempt.body);
-			if (response.ok) {
-				insertAttemptsRef.current.delete(id);
-				if (currentIdRef.current === id) setInputText((prev) => (prev === text ? "" : prev));
-				if (draftsMapRef.current.get(id) === text) draftsMapRef.current.delete(id);
-			} else if (response.status === 409 || response.status === 400 || response.status === 413) {
-				insertAttemptsRef.current.delete(id);
-				const data = (await response.json().catch(() => ({}))) as { error?: string };
-				if (selected === selectionRef.current) setNotice(data.error ?? "插入未完成。");
-			} else if (selected === selectionRef.current) {
-				setNotice("未收到插入回执，草稿仍在。请先查看回复状态。");
+	const handleInsertQueued = useCallback(
+		async (req: ChatRequest) => {
+			if (
+				!ready ||
+				archived ||
+				Boolean(pending) ||
+				insertingId !== null ||
+				connectionState !== "online" ||
+				!insertionTarget ||
+				stoppingId === insertionTarget
+			) {
+				return;
 			}
-		} catch {
-			if (selected === selectionRef.current) setNotice("未收到插入回执，草稿仍在。请先查看回复状态。");
-		} finally {
-			attempt.sending = false;
-			if (currentIdRef.current === id) setInserting(false);
-		}
-	}
+			const id = currentIdRef.current;
+			const selected = selectionRef.current;
+			setInsertingId(req.requestId);
+			setNotice("");
+			try {
+				const response = await postJson(`${threadApiPath(id)}/insert`, {
+					requestId: insertionTarget,
+					queuedRequestId: req.requestId,
+				});
+				if (response.ok) {
+					if (selected === selectionRef.current) {
+						setRequests((prev) => prev.filter((item) => item.requestId !== req.requestId));
+					}
+				} else if (response.status === 409 || response.status === 400 || response.status === 413) {
+					const data = (await response.json().catch(() => ({}))) as { error?: string };
+					if (selected === selectionRef.current) setNotice(data.error ?? "插入未完成。");
+				} else if (selected === selectionRef.current) {
+					setNotice("未收到插入回执，消息仍在排队。请先查看回复状态。");
+				}
+			} catch {
+				if (selected === selectionRef.current) setNotice("未收到插入回执，消息仍在排队。请先查看回复状态。");
+			} finally {
+				if (currentIdRef.current === id) setInsertingId(null);
+			}
+		},
+		[archived, connectionState, insertingId, insertionTarget, pending, ready, stoppingId],
+	);
 
 	async function handleStop() {
 		const requestId = activeId;
@@ -1226,11 +1225,11 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 		[archived, ready, pending, resendingId, executeResend],
 	);
 
-	const handleCopyReply = useCallback((requestId: string, text: string) => {
+	const handleCopyText = useCallback((key: string, text: string) => {
 		if (!text || !navigator.clipboard) return;
 		void navigator.clipboard.writeText(text).then(() => {
-			setCopiedId(requestId);
-			setTimeout(() => setCopiedId((prev) => (prev === requestId ? null : prev)), 1500);
+			setCopiedKey(key);
+			setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
 		});
 	}, []);
 
@@ -1290,6 +1289,7 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 						historyRef={historyRef}
 						currentId={currentId}
 						ready={ready}
+						online={connectionState === "online"}
 						archived={archived}
 						requests={requests}
 						hasMore={hasMore}
@@ -1298,10 +1298,13 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 						olderError={olderError}
 						liveDraft={liveDraft}
 						liveActivity={liveActivity}
+						insertionTarget={insertionTarget}
+						stoppingId={stoppingId}
+						insertingId={insertingId}
 						pending={pending}
 						submitting={submitting}
 						resendingId={resendingId}
-						copiedId={copiedId}
+						copiedKey={copiedKey}
 						threadLinksByRequest={threadLinksByRequest}
 						proposals={proposals}
 						onLoadOlder={() => void handleLoadOlder()}
@@ -1311,7 +1314,8 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 							setDeleteOutputError("");
 							setDeleteOutputTarget({ threadId: currentIdRef.current, file });
 						}}
-						onCopyReply={handleCopyReply}
+						onCopyText={handleCopyText}
+						onInsertQueued={(req) => void handleInsertQueued(req)}
 						onResendClick={handleResendClick}
 						onSwitchThread={switchThread}
 						onConfirmThreadLink={handleConfirmThreadLink}
@@ -1326,12 +1330,10 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					inputText={inputText}
 					fileDraft={fileDraft}
 					draftOpen={draftOpen}
-					insertionTarget={insertionTarget}
 					activeId={activeId}
 					stoppingId={stoppingId}
 					sendDisabled={sendDisabled}
 					pickerDisabled={pickerDisabled}
-					insertDisabled={insertDisabled}
 					stopDisabled={stopDisabled}
 					hasPending={Boolean(pending)}
 					notice={notice}
@@ -1356,7 +1358,6 @@ export function ChatApp({ active, commandsRef, onStateChange, onNavigateChat, on
 					onAddFiles={addFiles}
 					onToggleDraftOpen={setDraftOpen}
 					onRemoveDraftItem={handleRemoveDraftItem}
-					onInsert={() => void handleInsert()}
 					onStop={() => void handleStop()}
 					onSelectModel={(modelKey, thinkingLevel) => void handleSelectModel(modelKey, thinkingLevel)}
 				/>

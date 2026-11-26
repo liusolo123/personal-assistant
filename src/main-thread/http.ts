@@ -321,23 +321,31 @@ async function route(
 		else json(response, 409, { error: outcome.message });
 		return;
 	}
-	if (
-		!hasRequestId(body) ||
-		!("text" in body) ||
-		typeof body.text !== "string" ||
-		!body.text.isWellFormed() ||
-		body.text.includes("\0")
-	) {
-		json(response, 400, { error: "expected a requestId token and valid text" });
-		return;
-	}
 	// Check the latest state after awaiting the worker, with no yield before acceptance.
 	if (directory?.info(id)?.state === "archived") {
 		json(response, 409, { error: "旁聊已归档，请先恢复。" });
 		return;
 	}
 	if (action === "insert") {
+		if (!hasRequestId(body)) {
+			json(response, 400, { error: "expected a requestId token" });
+			return;
+		}
+		if ("queuedRequestId" in body) {
+			if (typeof body.queuedRequestId !== "string" || !requestToken.test(body.queuedRequestId)) {
+				json(response, 400, { error: "expected a queuedRequestId token" });
+			} else if (await thread.insertQueued(body.requestId, body.queuedRequestId)) {
+				json(response, 202, { insertId: body.queuedRequestId });
+			} else {
+				json(response, 409, { error: "这条回复已结束或该排队消息已开始处理，无法插入。" });
+			}
+			return;
+		}
 		if (
+			!("text" in body) ||
+			typeof body.text !== "string" ||
+			!body.text.isWellFormed() ||
+			body.text.includes("\0") ||
 			!body.text.trim() ||
 			"attachmentDigest" in body ||
 			!("insertId" in body) ||
@@ -350,6 +358,16 @@ async function route(
 		} else {
 			json(response, 409, { error: "这条回复已结束或不再接收插入。草稿未发送。" });
 		}
+		return;
+	}
+	if (
+		!hasRequestId(body) ||
+		!("text" in body) ||
+		typeof body.text !== "string" ||
+		!body.text.isWellFormed() ||
+		body.text.includes("\0")
+	) {
+		json(response, 400, { error: "expected a requestId token and valid text" });
 		return;
 	}
 	const digest = "attachmentDigest" in body ? body.attachmentDigest : undefined;

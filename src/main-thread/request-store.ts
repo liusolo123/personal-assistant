@@ -215,6 +215,49 @@ export class RequestStore {
 			.run(insertId, requestId, text);
 	}
 
+	promoteQueuedToInsert(
+		targetRequestId: string,
+		queuedRequestId: string,
+	): (InsertRow & { receivedAt: number }) | undefined {
+		if (targetRequestId === queuedRequestId) return undefined;
+		this.#db.exec("BEGIN");
+		try {
+			const queued = this.#db
+				.prepare(`SELECT ${columns} FROM requests WHERE request_id = ? AND status = 'queued'`)
+				.get(queuedRequestId) as RequestRow | undefined;
+			if (!queued?.text?.trim()) {
+				this.#db.exec("ROLLBACK");
+				return undefined;
+			}
+			const hasHistory =
+				this.#db.prepare("SELECT 1 FROM history_requests WHERE request_id = ?").get(queuedRequestId) !== undefined;
+			if (hasHistory || this.attachments.forRequest(queuedRequestId).length > 0) {
+				this.#db.exec("ROLLBACK");
+				return undefined;
+			}
+			const { changes } = this.#db
+				.prepare("DELETE FROM requests WHERE request_id = ? AND status = 'queued'")
+				.run(queuedRequestId);
+			if (changes !== 1) {
+				this.#db.exec("ROLLBACK");
+				return undefined;
+			}
+			this.#db
+				.prepare("INSERT INTO insertions (insert_id, request_id, text) VALUES (?, ?, ?)")
+				.run(queuedRequestId, targetRequestId, queued.text);
+			this.#db.exec("COMMIT");
+			return {
+				insertId: queuedRequestId,
+				requestId: targetRequestId,
+				text: queued.text,
+				receivedAt: queued.receivedAt,
+			};
+		} catch (error) {
+			this.#db.exec("ROLLBACK");
+			throw error;
+		}
+	}
+
 	queued(): QueuedRequest | undefined {
 		// The CHECK constraint guarantees that queued requests still have their input.
 		const row = this.#db

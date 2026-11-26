@@ -23,6 +23,7 @@ type MessageListProps = {
 	historyRef?: RefObject<HTMLDivElement | null>;
 	currentId: string;
 	ready: boolean;
+	online: boolean;
 	archived: boolean;
 	requests: ChatRequest[];
 	hasMore: boolean;
@@ -31,17 +32,21 @@ type MessageListProps = {
 	olderError: string;
 	liveDraft: { requestId: string; text: string } | null;
 	liveActivity: { requestId: string; label: string } | null;
+	insertionTarget: string | null;
+	stoppingId: string | null;
+	insertingId: string | null;
 	pending: PendingSubmission | null;
 	submitting: boolean;
 	resendingId: string | null;
-	copiedId: string | null;
+	copiedKey: string | null;
 	threadLinksByRequest: ReadonlyMap<string, ThreadRow>;
 	proposals: Readonly<Record<string, TrackerProposal>>;
 	onLoadOlder: () => void;
 	onDeleteAttachmentClick: (file: HistoryAttachment, summary: HTMLElement | null) => void;
 	onPreviewOutput: (file: OutputFileItem) => void;
 	onDeleteOutputClick: (file: OutputFileItem, trigger: HTMLElement | null) => void;
-	onCopyReply: (requestId: string, text: string) => void;
+	onCopyText: (key: string, text: string) => void;
+	onInsertQueued: (req: ChatRequest) => void;
 	onResendClick: (req: ChatRequest) => void;
 	onSwitchThread: (id: string, title?: string) => void;
 	onConfirmThreadLink: (link: ThreadRow) => Promise<void>;
@@ -53,6 +58,7 @@ export function MessageList({
 	historyRef,
 	currentId,
 	ready,
+	online,
 	archived,
 	requests,
 	hasMore,
@@ -61,17 +67,21 @@ export function MessageList({
 	olderError,
 	liveDraft,
 	liveActivity,
+	insertionTarget,
+	stoppingId,
+	insertingId,
 	pending,
 	submitting,
 	resendingId,
-	copiedId,
+	copiedKey,
 	threadLinksByRequest,
 	proposals,
 	onLoadOlder,
 	onDeleteAttachmentClick,
 	onPreviewOutput,
 	onDeleteOutputClick,
-	onCopyReply,
+	onCopyText,
+	onInsertQueued,
 	onResendClick,
 	onSwitchThread,
 	onConfirmThreadLink,
@@ -118,16 +128,20 @@ export function MessageList({
 							draftText={draftText}
 							activityLabel={activityLabel}
 							ready={ready}
+							online={online}
 							archived={archived}
+							canSteer={insertionTarget !== null && stoppingId !== insertionTarget}
+							insertingId={insertingId}
 							hasPending={Boolean(pending)}
 							resendingId={resendingId}
-							copied={copiedId === req.requestId}
+							copiedKey={copiedKey}
 							threadLink={threadLinksByRequest.get(req.requestId)}
 							proposal={req.status === "completed" ? proposals[req.requestId] : undefined}
 							onDeleteAttachmentClick={onDeleteAttachmentClick}
 							onPreviewOutput={onPreviewOutput}
 							onDeleteOutputClick={onDeleteOutputClick}
-							onCopyReply={onCopyReply}
+							onCopyText={onCopyText}
+							onInsertQueued={onInsertQueued}
 							onResendClick={onResendClick}
 							onSwitchThread={onSwitchThread}
 							onConfirmThreadLink={onConfirmThreadLink}
@@ -173,16 +187,20 @@ type TurnItemProps = {
 	draftText: string | null;
 	activityLabel: string | null;
 	ready: boolean;
+	online: boolean;
 	archived: boolean;
+	canSteer: boolean;
+	insertingId: string | null;
 	hasPending: boolean;
 	resendingId: string | null;
-	copied: boolean;
+	copiedKey: string | null;
 	threadLink: ThreadRow | undefined;
 	proposal: TrackerProposal | undefined;
 	onDeleteAttachmentClick: (file: HistoryAttachment, summary: HTMLElement | null) => void;
 	onPreviewOutput: (file: OutputFileItem) => void;
 	onDeleteOutputClick: (file: OutputFileItem, trigger: HTMLElement | null) => void;
-	onCopyReply: (requestId: string, text: string) => void;
+	onCopyText: (key: string, text: string) => void;
+	onInsertQueued: (req: ChatRequest) => void;
 	onResendClick: (req: ChatRequest) => void;
 	onSwitchThread: (id: string, title?: string) => void;
 	onConfirmThreadLink: (link: ThreadRow) => Promise<void>;
@@ -195,16 +213,20 @@ const TurnItem = memo(function TurnItem({
 	draftText,
 	activityLabel,
 	ready,
+	online,
 	archived,
+	canSteer,
+	insertingId,
 	hasPending,
 	resendingId,
-	copied,
+	copiedKey,
 	threadLink,
 	proposal,
 	onDeleteAttachmentClick,
 	onPreviewOutput,
 	onDeleteOutputClick,
-	onCopyReply,
+	onCopyText,
+	onInsertQueued,
 	onResendClick,
 	onSwitchThread,
 	onConfirmThreadLink,
@@ -224,6 +246,12 @@ const TurnItem = memo(function TurnItem({
 	const hasDeletedAttachment = Boolean(req.attachments?.some((file) => file.deleted));
 	const hasText = Boolean(req.user.text.trim());
 	const canResend = resendable && !archived && (hasDeletedAttachment ? hasText : hasText || hasAttachments);
+	const showInsertQueued = req.status === "queued" && !archived && canSteer && hasText && !hasAttachments;
+	const insertQueuedDisabled = !ready || !online || insertingId !== null || hasPending;
+	const userCopyKey = `user:${req.requestId}`;
+	const replyCopyKey = `reply:${req.requestId}`;
+	const userCopied = copiedKey === userCopyKey;
+	const replyCopied = copiedKey === replyCopyKey;
 
 	return (
 		<li className="turn">
@@ -297,6 +325,37 @@ const TurnItem = memo(function TurnItem({
 						</details>
 					</div>
 				)}
+				{(showInsertQueued || hasText) && (
+					<div className="user-actions">
+						{showInsertQueued && (
+							<button
+								type="button"
+								className="user-action-btn is-insert"
+								data-action="insert-queued"
+								aria-label="插入当前回复"
+								title="将这条排队消息插入当前回复"
+								disabled={insertQueuedDisabled}
+								onClick={() => onInsertQueued(req)}
+							>
+								<InsertIcon />
+								<span>{insertingId === req.requestId ? "插入中…" : "插入"}</span>
+							</button>
+						)}
+						{hasText && (
+							<button
+								type="button"
+								className={userCopied ? "user-action-btn is-copied" : "user-action-btn"}
+								data-action="copy-user"
+								aria-label="复制这条用户消息"
+								title="复制消息"
+								onClick={() => onCopyText(userCopyKey, req.user.text)}
+							>
+								{userCopied ? <CheckIcon /> : <CopyIcon />}
+								<span>{userCopied ? "已复制" : "复制"}</span>
+							</button>
+						)}
+					</div>
+				)}
 			</div>
 
 			<div className="reply" hidden={!hasReplyContent}>
@@ -309,9 +368,17 @@ const TurnItem = memo(function TurnItem({
 						const replyPart = req.replies[index];
 						return (
 							<div key={`slot-${req.requestId}-${index}`}>
-								{beforeInsertions.map((item, insIdx) => (
-									<InsertionBubble key={item.insertId ?? `ins-${index}-${insIdx}`} item={item} />
-								))}
+								{beforeInsertions.map((item, insIdx) => {
+									const insKey = `ins:${item.insertId ?? `${req.requestId}-${index}-${insIdx}`}`;
+									return (
+										<InsertionBubble
+											key={insKey}
+											item={item}
+											copied={copiedKey === insKey}
+											onCopy={() => onCopyText(insKey, item.text)}
+										/>
+									);
+								})}
 								{replyPart?.text && <MarkdownBlock text={replyPart.text} />}
 							</div>
 						);
@@ -319,9 +386,17 @@ const TurnItem = memo(function TurnItem({
 					{draftText && <MarkdownBlock text={draftText} />}
 					{insertions
 						.filter((item) => item.afterReplies === null)
-						.map((item, insIdx) => (
-							<InsertionBubble key={item.insertId ?? `tail-${insIdx}`} item={item} />
-						))}
+						.map((item, insIdx) => {
+							const insKey = `ins:${item.insertId ?? `${req.requestId}-tail-${insIdx}`}`;
+							return (
+								<InsertionBubble
+									key={insKey}
+									item={item}
+									copied={copiedKey === insKey}
+									onCopy={() => onCopyText(insKey, item.text)}
+								/>
+							);
+						})}
 				</div>
 				{outputs.length > 0 && (
 					<ul className="turn-outputs" aria-label="产出文件">
@@ -386,11 +461,13 @@ const TurnItem = memo(function TurnItem({
 						{fullReplyText && (
 							<button
 								type="button"
-								className="copy-btn"
+								className={replyCopied ? "copy-btn is-copied" : "copy-btn"}
 								aria-label="复制这条助理回复"
-								onClick={() => onCopyReply(req.requestId, fullReplyText)}
+								title="复制回复"
+								onClick={() => onCopyText(replyCopyKey, fullReplyText)}
 							>
-								{copied ? "已复制" : "复制回复"}
+								{replyCopied ? <CheckIcon /> : <CopyIcon />}
+								<span>{replyCopied ? "已复制" : "复制"}</span>
 							</button>
 						)}
 						{(req.modelName || req.durationMs !== undefined) && (
@@ -443,7 +520,57 @@ const TurnItem = memo(function TurnItem({
 	);
 });
 
-function InsertionBubble({ item }: { item: InsertionItem }) {
+function CopyIcon() {
+	return (
+		<svg
+			aria-hidden="true"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.8"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+		>
+			<rect x="9" y="9" width="13" height="13" rx="2" />
+			<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+		</svg>
+	);
+}
+
+function CheckIcon() {
+	return (
+		<svg
+			aria-hidden="true"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+		>
+			<path d="M20 6 9 17l-5-5" />
+		</svg>
+	);
+}
+
+function InsertIcon() {
+	return (
+		<svg
+			aria-hidden="true"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.9"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+		>
+			<path d="M9 14 4 9l5-5" />
+			<path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+		</svg>
+	);
+}
+
+function InsertionBubble({ item, copied, onCopy }: { item: InsertionItem; copied: boolean; onCopy: () => void }) {
 	const label = item.status === "delivered" ? "已插入" : item.status === "pending" ? "等待插入" : "插入已中断";
 	return (
 		<div className="insertion">
@@ -451,6 +578,21 @@ function InsertionBubble({ item }: { item: InsertionItem }) {
 				{label}
 			</p>
 			<p className="copy">{item.text}</p>
+			{item.text.trim() && (
+				<div className="user-actions">
+					<button
+						type="button"
+						className={copied ? "user-action-btn is-copied" : "user-action-btn"}
+						data-action="copy-insertion"
+						aria-label="复制这条插入消息"
+						title="复制消息"
+						onClick={onCopy}
+					>
+						{copied ? <CheckIcon /> : <CopyIcon />}
+						<span>{copied ? "已复制" : "复制"}</span>
+					</button>
+				</div>
+			)}
 		</div>
 	);
 }

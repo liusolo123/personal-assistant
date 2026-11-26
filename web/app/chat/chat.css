@@ -674,6 +674,47 @@ body,
 	border-radius: 16px 16px 5px 16px;
 }
 
+.user-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 4px;
+	margin-top: 4px;
+	min-height: 26px;
+}
+
+.user-action-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 26px;
+	padding: 0 7px;
+	border: 0;
+	border-radius: 6px;
+	background: var(--paper);
+	color: var(--muted);
+	font-size: 0.75rem;
+	font-weight: 500;
+	line-height: 1.5;
+}
+
+.user-action-btn svg,
+.reply-footer > .copy-btn svg {
+	width: 13px;
+	height: 13px;
+	flex: none;
+}
+
+.user-action-btn.is-insert {
+	color: var(--focus);
+	font-weight: 600;
+}
+
+.user-action-btn.is-copied,
+.reply-footer > .copy-btn.is-copied {
+	color: var(--focus);
+}
+
 .insertion {
 	width: fit-content;
 	max-width: 90%;
@@ -734,6 +775,9 @@ body,
 
 .reply-footer > .copy-btn {
 	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
 	min-height: 26px;
 	padding: 0 7px;
 	border: 0;
@@ -1429,9 +1473,14 @@ body,
 	.model-option-btn:hover:not(:disabled):not([aria-pressed="true"]),
 	.thinking-pill:hover:not(:disabled):not([aria-pressed="true"]),
 	.copy-btn:hover:not(:disabled),
+	.user-action-btn:hover:not(:disabled),
 	.attachment-command:hover:not(:disabled) {
 		background: var(--tint);
 		color: var(--ink);
+	}
+	.user-action-btn.is-insert:hover:not(:disabled) {
+		background: var(--tint);
+		color: var(--action);
 	}
 }
 
