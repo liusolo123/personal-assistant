@@ -1,14 +1,21 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
 import '../common/api_client.dart';
 import '../common/app_config.dart';
 import '../common/app_theme.dart';
+import '../common/attachment_utils.dart';
+import '../common/native_bridge.dart';
 import '../common/sse_client.dart';
 import '../models/chat_models.dart';
+import '../routes/image_preview_page.dart';
 import '../states/chat_state.dart';
 import '../states/directory_state.dart';
 import '../widgets/app_banner.dart';
@@ -31,11 +38,15 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final TextEditingController _inputController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  final ImagePicker _imagePicker = ImagePicker();
+  StreamSubscription<IncomingSharePayload>? _shareSub;
 
   bool _stickToBottom = true;
   int _lastRequestCount = 0;
   String _lastDraftText = '';
   double _lastBottomInset = 0;
+  bool _pendingPreserveShareOnSwitch = false;
+  String? _pendingShareDraftText;
 
   @override
   void initState() {
@@ -44,6 +55,7 @@ class _ChatPageState extends State<ChatPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _openThread(widget.threadId);
+      _initShareListener();
     });
   }
 
@@ -54,30 +66,88 @@ class _ChatPageState extends State<ChatPage> {
       _stickToBottom = true;
       _lastRequestCount = 0;
       _lastDraftText = '';
+      final preserve = _pendingPreserveShareOnSwitch;
+      final carriedText = _pendingShareDraftText;
+      _pendingPreserveShareOnSwitch = false;
+      _pendingShareDraftText = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _openThread(widget.threadId);
+        _openThread(
+          widget.threadId,
+          preserveStagedFiles: preserve,
+          overrideDraftText: carriedText,
+        );
       });
     }
   }
 
   @override
   void dispose() {
+    unawaited(_shareSub?.cancel());
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _inputController.dispose();
     super.dispose();
   }
 
-  Future<void> _openThread(String threadId) async {
+  void _initShareListener() {
+    final bridge = context.read<ChatState>().nativeBridge;
+    unawaited(
+      bridge.consumeInitialShare().then((payload) {
+        if (payload != null && mounted) {
+          _handleIncomingShare(payload);
+        }
+      }),
+    );
+    _shareSub = bridge.shareStream().listen((payload) {
+      if (mounted) {
+        _handleIncomingShare(payload);
+      }
+    });
+  }
+
+  Future<void> _handleIncomingShare(IncomingSharePayload payload) async {
+    if (payload.isEmpty) return;
+    if (widget.threadId != AppConfig.mainThreadId) {
+      context.go('/chat/${AppConfig.mainThreadId}');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (!mounted) return;
+    }
+    final chat = context.read<ChatState>();
+    if (payload.text != null && payload.text!.trim().isNotEmpty) {
+      final existing = _inputController.text.trim();
+      final merged = existing.isEmpty
+          ? payload.text!.trim()
+          : '$existing\n${payload.text!.trim()}';
+      _inputController.value = TextEditingValue(
+        text: merged,
+        selection: TextSelection.collapsed(offset: merged.length),
+      );
+      chat.saveDraftDebounced(merged);
+    }
+    await chat.applyIncomingShareFiles(payload.files);
+  }
+
+  Future<void> _openThread(
+    String threadId, {
+    bool preserveStagedFiles = false,
+    String? overrideDraftText,
+  }) async {
     final chat = context.read<ChatState>();
     final directory = context.read<DirectoryState>();
-    final draft = await chat.openThread(threadId);
-    if (!mounted || widget.threadId != threadId) return;
-    _inputController.value = TextEditingValue(
-      text: draft,
-      selection: TextSelection.collapsed(offset: draft.length),
+    final draft = await chat.openThread(
+      threadId,
+      preserveStagedFiles: preserveStagedFiles,
     );
+    if (!mounted || widget.threadId != threadId) return;
+    final nextText = overrideDraftText ?? draft;
+    _inputController.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: nextText.length),
+    );
+    if (overrideDraftText != null) {
+      chat.saveDraftDebounced(overrideDraftText);
+    }
     unawaited(directory.markThreadRead(threadId));
     _scheduleScrollToBottom(jump: true);
   }
@@ -109,12 +179,94 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  Future<void> _handlePickGallery() async {
+    try {
+      final picked = await _imagePicker.pickMultiImage();
+      if (picked.isEmpty || !mounted) return;
+      final selections = <LocalFileSelection>[];
+      for (final xfile in picked) {
+        final file = File(xfile.path);
+        final size = await file.length();
+        selections.add(
+          LocalFileSelection(
+            path: xfile.path,
+            name: xfile.name.isNotEmpty ? xfile.name : p.basename(xfile.path),
+            size: size,
+          ),
+        );
+      }
+      if (!mounted) return;
+      await context.read<ChatState>().addLocalFiles(selections);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('选择图片失败：$e')));
+    }
+  }
+
+  Future<void> _handleTakePhoto() async {
+    try {
+      final photo = await _imagePicker.pickImage(source: ImageSource.camera);
+      if (photo == null || !mounted) return;
+      final size = await File(photo.path).length();
+      if (!mounted) return;
+      await context.read<ChatState>().addLocalFiles([
+        LocalFileSelection(
+          path: photo.path,
+          name: photo.name.isNotEmpty ? photo.name : p.basename(photo.path),
+          size: size,
+        ),
+      ]);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('拍照失败：$e')));
+    }
+  }
+
+  Future<void> _handlePickDocuments() async {
+    try {
+      final pickedFiles = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: AttachmentUtils.allowedDocumentExtensions,
+      );
+      if (pickedFiles.isEmpty || !mounted) return;
+      final selections = <LocalFileSelection>[];
+      for (final f in pickedFiles) {
+        final filePath = f.path;
+        if (filePath == null || filePath.isEmpty) continue;
+        final size = await File(filePath).length();
+        selections.add(
+          LocalFileSelection(
+            path: filePath,
+            name: f.name.isNotEmpty ? f.name : p.basename(filePath),
+            size: size,
+          ),
+        );
+      }
+      if (!mounted) return;
+      await context.read<ChatState>().addLocalFiles(selections);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('选择文档失败：$e')));
+    }
+  }
+
   Future<void> _handleSend() async {
     final text = _inputController.text;
-    if (text.trim().isEmpty) return;
     final chat = context.read<ChatState>();
+    final directory = context.read<DirectoryState>();
+    final effectiveKey =
+        chat.modelSelection?.effectiveModelKey ?? directory.models.defaultModelKey;
+    final effectiveModel = directory.models.findModel(effectiveKey);
+    final supportsImages = effectiveModel?.supportsImages ?? true;
+
     _stickToBottom = true;
-    final sent = await chat.sendMessage(text);
+    final sent = await chat.sendMessage(
+      text,
+      modelSupportsImages: supportsImages,
+    );
     if (!mounted) return;
     if (sent) {
       _inputController.clear();
@@ -152,6 +304,64 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _confirmDeleteAttachment(HistoryAttachment file) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('删除附件原件'),
+          content: Text('确定删除「${file.name}」的原件吗？删除后无法再下载或重发该附件。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.paletteOf(context).warning,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('确认删除'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && mounted) {
+      await context.read<ChatState>().deleteHistoryAttachment(file.id);
+    }
+  }
+
+  Future<void> _confirmDeleteOutput(OutputFileItem file) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('删除产出文件原件'),
+          content: Text('确定删除「${file.name}」的原件吗？删除后无法再下载打开。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.paletteOf(context).warning,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('确认删除'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && mounted) {
+      await context.read<ChatState>().deleteOutputFile(file.id);
+    }
+  }
+
   Future<void> _handleRestoreThread() async {
     try {
       await context.read<DirectoryState>().restoreThread(widget.threadId);
@@ -164,7 +374,7 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.paletteOf(context);
+    final palette = AppTheme.paletteOf(context);
     final directory = context.watch<DirectoryState>();
     final chat = context.watch<ChatState>();
 
@@ -177,7 +387,9 @@ class _ChatPageState extends State<ChatPage> {
     if (unreadCount > 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
-          unawaited(context.read<DirectoryState>().markThreadRead(widget.threadId));
+          unawaited(
+            context.read<DirectoryState>().markThreadRead(widget.threadId),
+          );
         }
       });
     }
@@ -220,7 +432,7 @@ class _ChatPageState extends State<ChatPage> {
               onPressed: () => Scaffold.of(context).openDrawer(),
               icon: Badge(
                 isLabelVisible: totalUnreadOther > 0,
-                backgroundColor: p.warning,
+                backgroundColor: palette.warning,
                 child: const Icon(Icons.menu),
               ),
             );
@@ -238,7 +450,7 @@ class _ChatPageState extends State<ChatPage> {
               Text(
                 '网络重连中（当前显示本地缓存）',
                 style: TextStyle(
-                  color: p.muted,
+                  color: palette.muted,
                   fontSize: 11,
                   fontWeight: FontWeight.w400,
                 ),
@@ -265,7 +477,7 @@ class _ChatPageState extends State<ChatPage> {
                 trailing: IconButton(
                   tooltip: '关闭提示',
                   onPressed: chat.clearError,
-                  icon: Icon(Icons.close, size: 18, color: p.warning),
+                  icon: Icon(Icons.close, size: 18, color: palette.warning),
                 ),
               ),
             ),
@@ -284,22 +496,22 @@ class _ChatPageState extends State<ChatPage> {
                           Icon(
                             Icons.chat_bubble_outline,
                             size: 36,
-                            color: p.muted,
+                            color: palette.muted,
                           ),
                           const SizedBox(height: 12),
                           Text(
                             '开始一段新对话',
                             style: TextStyle(
-                              color: p.ink,
+                              color: palette.ink,
                               fontSize: 16,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '发送消息后将流式返回回复，支持 Markdown 与数学公式。',
+                            '支持发送文字、图片与文档，流式返回 Markdown 与数学公式。',
                             textAlign: TextAlign.center,
-                            style: TextStyle(color: p.muted, fontSize: 13.5),
+                            style: TextStyle(color: palette.muted, fontSize: 13.5),
                           ),
                         ],
                       ),
@@ -309,8 +521,7 @@ class _ChatPageState extends State<ChatPage> {
                   ListView.builder(
                     controller: _scrollController,
                     padding: const EdgeInsets.fromLTRB(14, 10, 14, 16),
-                    itemCount:
-                        chat.requests.length + (chat.hasMore ? 1 : 0),
+                    itemCount: chat.requests.length + (chat.hasMore ? 1 : 0),
                     itemBuilder: (context, index) {
                       if (chat.hasMore && index == 0) {
                         return Padding(
@@ -349,6 +560,24 @@ class _ChatPageState extends State<ChatPage> {
                         onPromoteQueued: () =>
                             chat.promoteQueuedToInsert(req.requestId),
                         onResend: () => _handleResend(req),
+                        authHeaders: chat.authHeaders(),
+                        attachmentUrlBuilder: chat.attachmentUrl,
+                        isFileBusy: chat.isFileBusy,
+                        onPreviewImage: (file) {
+                          context.push(
+                            '/image-preview',
+                            extra: ImagePreviewArgs(
+                              title: file.name,
+                              imageUrl: chat.attachmentUrl(file.id),
+                              headers: chat.authHeaders(),
+                            ),
+                          );
+                        },
+                        onOpenAttachment: chat.downloadAndOpenAttachment,
+                        onDeleteAttachment: _confirmDeleteAttachment,
+                        onOpenOutput: chat.downloadAndOpenOutput,
+                        onShareOutput: chat.downloadAndShareOutput,
+                        onDeleteOutput: _confirmDeleteOutput,
                       );
                     },
                   ),
@@ -358,8 +587,8 @@ class _ChatPageState extends State<ChatPage> {
                     bottom: 14,
                     child: FloatingActionButton.small(
                       tooltip: '回到底部',
-                      backgroundColor: p.paper,
-                      foregroundColor: p.focus,
+                      backgroundColor: palette.paper,
+                      foregroundColor: palette.focus,
                       onPressed: () {
                         setState(() {
                           _stickToBottom = true;
@@ -381,6 +610,10 @@ class _ChatPageState extends State<ChatPage> {
                 activeRunningId != null && chat.stoppingId == activeRunningId,
             modelsState: directory.models,
             selection: chat.modelSelection,
+            stagedAttachments: chat.stagedAttachments,
+            hasShareBanner: chat.hasShareBanner,
+            activeThreads: directory.activeThreads,
+            currentThreadId: widget.threadId,
             onChanged: chat.saveDraftDebounced,
             onSend: _handleSend,
             onStop: chat.stopActiveReply,
@@ -390,6 +623,26 @@ class _ChatPageState extends State<ChatPage> {
                   modelKey: modelKey,
                   thinkingLevel: thinkingLevel,
                 ),
+            onPickGallery: _handlePickGallery,
+            onTakePhoto: _handleTakePhoto,
+            onPickDocuments: _handlePickDocuments,
+            onRemoveStaged: chat.removeStagedAttachment,
+            onRetryStaged: chat.retryStagedAttachment,
+            onPreviewStagedImage: (item) {
+              context.push(
+                '/image-preview',
+                extra: ImagePreviewArgs(
+                  title: item.name,
+                  localPath: item.localPath,
+                ),
+              );
+            },
+            onSwitchShareTarget: (nextThreadId) {
+              _pendingPreserveShareOnSwitch = true;
+              _pendingShareDraftText = _inputController.text;
+              context.go('/chat/$nextThreadId');
+            },
+            onDismissShareBanner: chat.dismissShareBanner,
           ),
         ],
       ),

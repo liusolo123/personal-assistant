@@ -1,6 +1,7 @@
 import 'package:go_router/go_router.dart';
 
 import '../routes/chat_page.dart';
+import '../routes/image_preview_page.dart';
 import '../routes/login_page.dart';
 import '../routes/settings_page.dart';
 import '../states/auth_state.dart';
@@ -39,6 +40,15 @@ GoRouter createRouter(AuthState authState) {
       GoRoute(
         path: '/settings',
         builder: (context, state) => const SettingsPage(),
+      ),
+      GoRoute(
+        path: '/image-preview',
+        builder: (context, state) {
+          final args = state.extra is ImagePreviewArgs
+              ? state.extra! as ImagePreviewArgs
+              : const ImagePreviewArgs(title: '图片预览');
+          return ImagePreviewPage(args: args);
+        },
       ),
     ],
   );

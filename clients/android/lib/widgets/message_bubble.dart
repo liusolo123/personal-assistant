@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../common/app_theme.dart';
+import '../common/attachment_utils.dart';
 import '../common/formatters.dart';
 import '../models/chat_models.dart';
 import 'markdown_math_view.dart';
@@ -15,6 +16,15 @@ class MessageTurnView extends StatelessWidget {
     required this.canPromoteQueued,
     required this.onPromoteQueued,
     required this.onResend,
+    required this.authHeaders,
+    required this.attachmentUrlBuilder,
+    required this.isFileBusy,
+    required this.onPreviewImage,
+    required this.onOpenAttachment,
+    required this.onDeleteAttachment,
+    required this.onOpenOutput,
+    required this.onShareOutput,
+    required this.onDeleteOutput,
   });
 
   final ChatRequest request;
@@ -23,6 +33,15 @@ class MessageTurnView extends StatelessWidget {
   final bool canPromoteQueued;
   final VoidCallback onPromoteQueued;
   final VoidCallback onResend;
+  final Map<String, String> authHeaders;
+  final String Function(String attachmentId) attachmentUrlBuilder;
+  final bool Function(String fileId) isFileBusy;
+  final void Function(HistoryAttachment file) onPreviewImage;
+  final void Function(HistoryAttachment file) onOpenAttachment;
+  final void Function(HistoryAttachment file) onDeleteAttachment;
+  final void Function(OutputFileItem file) onOpenOutput;
+  final void Function(OutputFileItem file) onShareOutput;
+  final void Function(OutputFileItem file) onDeleteOutput;
 
   void _copyText(BuildContext context, String text) {
     Clipboard.setData(ClipboardData(text: text));
@@ -133,46 +152,11 @@ class MessageTurnView extends StatelessWidget {
             children: [
               if (request.attachments.isNotEmpty) ...[
                 Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     for (final file in request.attachments)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: p.paper,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: p.line),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.attach_file,
-                              size: 14,
-                              color: p.muted,
-                            ),
-                            const SizedBox(width: 4),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 180),
-                              child: Text(
-                                file.deleted
-                                    ? '${file.name}（已删）'
-                                    : file.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: p.muted,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      _buildAttachmentItem(context, p, file),
                   ],
                 ),
                 if (userText.isNotEmpty) const SizedBox(height: 8),
@@ -246,6 +230,136 @@ class MessageTurnView extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildAttachmentItem(
+    BuildContext context,
+    AppPalette p,
+    HistoryAttachment file,
+  ) {
+    final isImage = AttachmentUtils.isImageFormat(file.format);
+    final busy = isFileBusy(file.id);
+
+    if (isImage && !file.deleted) {
+      return Stack(
+        children: [
+          GestureDetector(
+            onTap: () => onPreviewImage(file),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                width: 132,
+                height: 132,
+                color: p.paper,
+                child: Image.network(
+                  attachmentUrlBuilder(file.id),
+                  headers: authHeaders,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Center(
+                    child: Icon(
+                      Icons.broken_image_outlined,
+                      color: p.muted,
+                      size: 28,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 4,
+            right: 4,
+            child: GestureDetector(
+              onTap: () => onDeleteAttachment(file),
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Icon(
+                  Icons.delete_outline,
+                  size: 14,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: file.deleted || busy ? null : () => onOpenAttachment(file),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: p.paper,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: p.line),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (busy)
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: p.action,
+                ),
+              )
+            else
+              Icon(
+                isImage ? Icons.image_not_supported_outlined : Icons.description_outlined,
+                size: 16,
+                color: file.deleted ? p.muted : p.focus,
+              ),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 185),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    file.deleted ? '${file.name}（原件已删）' : file.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: file.deleted ? p.muted : p.ink,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  Text(
+                    AttachmentUtils.formatFileSize(file.size),
+                    style: TextStyle(color: p.muted, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            if (!file.deleted) ...[
+              const SizedBox(width: 4),
+              InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => onDeleteAttachment(file),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.delete_outline,
+                    size: 15,
+                    color: p.muted,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -342,38 +456,13 @@ class MessageTurnView extends StatelessWidget {
           ],
           if (request.outputs.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final output in request.outputs)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.surface,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: p.line),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.description_outlined,
-                          size: 15,
-                          color: p.focus,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          output.deleted
-                              ? '${output.name}（已删）'
-                              : output.name,
-                          style: TextStyle(color: p.ink, fontSize: 12.5),
-                        ),
-                      ],
-                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _buildOutputCard(p, output),
                   ),
               ],
             ),
@@ -465,6 +554,91 @@ class MessageTurnView extends StatelessWidget {
                     ),
                   ),
               ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOutputCard(AppPalette p, OutputFileItem output) {
+    final busy = isFileBusy(output.id);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.line),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+            decoration: BoxDecoration(
+              color: p.tint,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              output.format.toUpperCase(),
+              style: TextStyle(
+                color: p.focus,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  output.deleted ? '${output.name}（原件已删）' : output.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: output.deleted ? p.muted : p.ink,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  AttachmentUtils.formatFileSize(output.size),
+                  style: TextStyle(color: p.muted, fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+          if (busy)
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: p.action,
+              ),
+            )
+          else if (!output.deleted) ...[
+            TextButton(
+              onPressed: () => onOpenOutput(output),
+              style: TextButton.styleFrom(
+                foregroundColor: p.focus,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 34),
+              ),
+              child: const Text('打开'),
+            ),
+            IconButton(
+              tooltip: '分享或保存',
+              onPressed: () => onShareOutput(output),
+              icon: Icon(Icons.share_outlined, size: 18, color: p.muted),
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              tooltip: '删除产出文件原件',
+              onPressed: () => onDeleteOutput(output),
+              icon: Icon(Icons.delete_outline, size: 18, color: p.muted),
+              visualDensity: VisualDensity.compact,
             ),
           ],
         ],

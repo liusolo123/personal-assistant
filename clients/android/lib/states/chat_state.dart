@@ -1,21 +1,79 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../common/api_client.dart';
 import '../common/app_config.dart';
+import '../common/attachment_utils.dart';
 import '../common/cache_db.dart';
 import '../common/formatters.dart';
+import '../common/native_bridge.dart';
 import '../common/sse_client.dart';
 import '../models/chat_models.dart';
 import '../models/thread_models.dart';
 import 'auth_state.dart';
 
+enum StagedUploadState { uploading, uploaded, failed }
+
+class StagedAttachment {
+  const StagedAttachment({
+    required this.id,
+    required this.localPath,
+    required this.name,
+    required this.format,
+    required this.size,
+    required this.state,
+    this.error,
+  });
+
+  final String id;
+  final String localPath;
+  final String name;
+  final String format;
+  final int size;
+  final StagedUploadState state;
+  final String? error;
+
+  bool get isImage => AttachmentUtils.isImageFormat(format);
+
+  StagedAttachment copyWith({
+    StagedUploadState? state,
+    String? error,
+    bool clearError = false,
+  }) {
+    return StagedAttachment(
+      id: id,
+      localPath: localPath,
+      name: name,
+      format: format,
+      size: size,
+      state: state ?? this.state,
+      error: clearError ? null : (error ?? this.error),
+    );
+  }
+}
+
+class LocalFileSelection {
+  const LocalFileSelection({
+    required this.path,
+    required this.name,
+    required this.size,
+  });
+
+  final String path;
+  final String name;
+  final int size;
+}
+
 class ChatState extends ChangeNotifier {
   ChatState({
     required this._authState,
     required this._cache,
+    this.nativeBridge = const NativeBridge(),
     this.enableSse = true,
   }) {
     _authState.addListener(_onAuthChanged);
@@ -23,6 +81,7 @@ class ChatState extends ChangeNotifier {
 
   final AuthState _authState;
   final CacheStore _cache;
+  final NativeBridge nativeBridge;
   final bool enableSse;
 
   String _threadId = AppConfig.mainThreadId;
@@ -45,6 +104,11 @@ class ChatState extends ChangeNotifier {
   bool _sending = false;
   String? _errorBanner;
 
+  String? _draftRequestId;
+  List<StagedAttachment> _stagedAttachments = const [];
+  bool _hasShareBanner = false;
+  final Set<String> _busyFileIds = <String>{};
+
   String? _pendingDeltaRequestId;
   final StringBuffer _pendingDeltaText = StringBuffer();
   Timer? _deltaFlushTimer;
@@ -64,6 +128,21 @@ class ChatState extends ChangeNotifier {
   ThreadModelSelection? get modelSelection => _modelSelection;
   bool get sending => _sending;
   String? get errorBanner => _errorBanner;
+
+  List<StagedAttachment> get stagedAttachments => _stagedAttachments;
+  bool get hasShareBanner => _hasShareBanner;
+  bool get hasUploadingAttachments =>
+      _stagedAttachments.any((a) => a.state == StagedUploadState.uploading);
+  bool get hasUploadedAttachments =>
+      _stagedAttachments.any((a) => a.state == StagedUploadState.uploaded);
+  bool get hasFailedAttachments =>
+      _stagedAttachments.any((a) => a.state == StagedUploadState.failed);
+  bool get hasStagedImages => _stagedAttachments.any((a) => a.isImage);
+
+  bool isFileBusy(String fileId) => _busyFileIds.contains(fileId);
+  Map<String, String> authHeaders() => _authState.api.authHeaders();
+  String attachmentUrl(String attachmentId) =>
+      _authState.api.attachmentUrl(_threadId, attachmentId);
 
   String? get activeRunningRequestId {
     for (var i = _requests.length - 1; i >= 0; i--) {
@@ -94,16 +173,27 @@ class ChatState extends ChangeNotifier {
       _modelSelection = null;
       _errorBanner = null;
       _initialLoaded = false;
+      _draftRequestId = null;
+      _stagedAttachments = const [];
+      _hasShareBanner = false;
+      _busyFileIds.clear();
       notifyListeners();
     }
   }
 
-  Future<String> openThread(String nextThreadId) async {
+  Future<String> openThread(
+    String nextThreadId, {
+    bool preserveStagedFiles = false,
+  }) async {
     final accountKey = _currentAccountKey;
     if (accountKey == null) return '';
 
     final switching =
         _threadId != nextThreadId || _activeAccountKey != accountKey;
+    final previousThreadId = _threadId;
+    final previousDraftId = _draftRequestId;
+    final previousStaged = List<StagedAttachment>.of(_stagedAttachments);
+
     _threadId = nextThreadId;
     _activeAccountKey = accountKey;
 
@@ -121,6 +211,27 @@ class ChatState extends ChangeNotifier {
       _insertionTarget = null;
       _modelSelection = null;
       _errorBanner = null;
+
+      if (previousDraftId != null && previousStaged.isNotEmpty) {
+        for (final item in previousStaged) {
+          if (item.state == StagedUploadState.uploaded) {
+            unawaited(
+              _authState.api
+                  .deleteAttachment(
+                    previousThreadId,
+                    attachmentId: item.id,
+                    draftRequestId: previousDraftId,
+                  )
+                  .catchError((_) {}),
+            );
+          }
+        }
+      }
+      _draftRequestId = null;
+      _stagedAttachments = const [];
+      if (!preserveStagedFiles) {
+        _hasShareBanner = false;
+      }
       notifyListeners();
     }
 
@@ -140,6 +251,20 @@ class ChatState extends ChangeNotifier {
       _startSse(accountKey, nextThreadId);
     } else {
       await refreshSnapshot();
+    }
+
+    if (switching && preserveStagedFiles && previousStaged.isNotEmpty) {
+      await addLocalFiles(
+        previousStaged
+            .map(
+              (f) => LocalFileSelection(
+                path: f.localPath,
+                name: f.name,
+                size: f.size,
+              ),
+            )
+            .toList(growable: false),
+      );
     }
     return cachedDraft;
   }
@@ -246,9 +371,11 @@ class ChatState extends ChangeNotifier {
     final incomingMinSeq = incoming
         .map((r) => r.seq)
         .whereType<int>()
-        .fold<int?>(null, (minVal, v) => minVal == null || v < minVal ? v : minVal);
+        .fold<int?>(
+          null,
+          (minVal, v) => minVal == null || v < minVal ? v : minVal,
+        );
 
-    // Preserve older paginated history already loaded before reconnect.
     final preservedOlder = incomingMinSeq == null
         ? const <ChatRequest>[]
         : _requests
@@ -439,12 +566,209 @@ class ChatState extends ChangeNotifier {
     }
   }
 
-  Future<bool> sendMessage(String text) async {
+  Future<void> addLocalFiles(List<LocalFileSelection> files) async {
+    if (files.isEmpty) return;
+    _errorBanner = null;
+    _draftRequestId ??= generateRequestToken();
+    final draftId = _draftRequestId!;
+    final targetThreadId = _threadId;
+
+    var currentTotal =
+        _stagedAttachments.fold<int>(0, (sum, item) => sum + item.size);
+    final toUpload = <StagedAttachment>[];
+
+    for (final file in files) {
+      final format = AttachmentUtils.formatFromFileName(file.name);
+      if (format == null) {
+        _errorBanner = '不支持的文件类型：${file.name}（支持 PNG/JPG/WEBP/PDF/DOCX/XLSX/PPTX/MD）';
+        continue;
+      }
+      final maxSingle = AttachmentUtils.maxBytesForFormat(format);
+      if (file.size <= 0) {
+        _errorBanner = '文件为空：${file.name}';
+        continue;
+      }
+      if (file.size > maxSingle) {
+        final limitLabel = AttachmentUtils.isImageFormat(format) ? '5 MiB' : '20 MiB';
+        _errorBanner = '${file.name} 超过单文件上限（$limitLabel）';
+        continue;
+      }
+      if (currentTotal + file.size > AttachmentUtils.maxTotalBytes) {
+        _errorBanner = '每条消息附件总量不能超过 50 MB';
+        break;
+      }
+      currentTotal += file.size;
+      toUpload.add(
+        StagedAttachment(
+          id: generateRequestToken(),
+          localPath: file.path,
+          name: file.name,
+          format: format,
+          size: file.size,
+          state: StagedUploadState.uploading,
+        ),
+      );
+    }
+
+    if (toUpload.isEmpty) {
+      notifyListeners();
+      return;
+    }
+
+    _stagedAttachments = [..._stagedAttachments, ...toUpload];
+    notifyListeners();
+
+    for (final item in toUpload) {
+      unawaited(_uploadSingle(targetThreadId, draftId, item));
+    }
+  }
+
+  Future<void> _uploadSingle(
+    String targetThreadId,
+    String draftId,
+    StagedAttachment item,
+  ) async {
+    try {
+      await _authState.api.uploadAttachment(
+        targetThreadId,
+        attachmentId: item.id,
+        draftRequestId: draftId,
+        fileName: item.name,
+        file: File(item.localPath),
+      );
+      if (_threadId != targetThreadId || _draftRequestId != draftId) return;
+      _updateStagedItem(
+        item.id,
+        (old) => old.copyWith(state: StagedUploadState.uploaded, clearError: true),
+      );
+    } on ApiException catch (e) {
+      if (_threadId != targetThreadId || _draftRequestId != draftId) return;
+      _updateStagedItem(
+        item.id,
+        (old) => old.copyWith(state: StagedUploadState.failed, error: e.message),
+      );
+    } catch (_) {
+      if (_threadId != targetThreadId || _draftRequestId != draftId) return;
+      _updateStagedItem(
+        item.id,
+        (old) => old.copyWith(
+          state: StagedUploadState.failed,
+          error: '上传失败，点击重试',
+        ),
+      );
+    }
+  }
+
+  void _updateStagedItem(
+    String id,
+    StagedAttachment Function(StagedAttachment old) updater,
+  ) {
+    final idx = _stagedAttachments.indexWhere((a) => a.id == id);
+    if (idx < 0) return;
+    final next = List<StagedAttachment>.of(_stagedAttachments);
+    next[idx] = updater(next[idx]);
+    _stagedAttachments = next;
+    notifyListeners();
+  }
+
+  Future<void> retryStagedAttachment(String attachmentId) async {
+    final draftId = _draftRequestId;
+    if (draftId == null) return;
+    final idx = _stagedAttachments.indexWhere((a) => a.id == attachmentId);
+    if (idx < 0) return;
+    final item = _stagedAttachments[idx];
+    _updateStagedItem(
+      attachmentId,
+      (old) => old.copyWith(state: StagedUploadState.uploading, clearError: true),
+    );
+    await _uploadSingle(_threadId, draftId, item);
+  }
+
+  Future<void> removeStagedAttachment(String attachmentId) async {
+    final idx = _stagedAttachments.indexWhere((a) => a.id == attachmentId);
+    if (idx < 0) return;
+    final item = _stagedAttachments[idx];
+    final draftId = _draftRequestId;
+    _stagedAttachments = _stagedAttachments
+        .where((a) => a.id != attachmentId)
+        .toList(growable: false);
+    if (_stagedAttachments.isEmpty) {
+      _draftRequestId = null;
+    }
+    notifyListeners();
+
+    if (draftId != null && item.state == StagedUploadState.uploaded) {
+      try {
+        await _authState.api.deleteAttachment(
+          _threadId,
+          attachmentId: attachmentId,
+          draftRequestId: draftId,
+        );
+      } on ApiException {
+        // Ignore cleanup failure; server expires stale drafts automatically.
+      }
+    }
+  }
+
+  Future<void> applyIncomingShareFiles(List<SharedFileItem> files) async {
+    _hasShareBanner = true;
+    notifyListeners();
+    if (files.isNotEmpty) {
+      await addLocalFiles(
+        files
+            .map(
+              (f) => LocalFileSelection(
+                path: f.path,
+                name: f.name,
+                size: f.size,
+              ),
+            )
+            .toList(growable: false),
+      );
+    }
+  }
+
+  void dismissShareBanner() {
+    if (!_hasShareBanner) return;
+    _hasShareBanner = false;
+    notifyListeners();
+  }
+
+  Future<bool> sendMessage(
+    String text, {
+    bool modelSupportsImages = true,
+  }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty || _sending) return false;
+    final uploaded = _stagedAttachments
+        .where((a) => a.state == StagedUploadState.uploaded)
+        .toList(growable: false);
+
+    if ((trimmed.isEmpty && uploaded.isEmpty) || _sending) return false;
+    if (hasUploadingAttachments) {
+      _errorBanner = '附件正在上传中，请稍候再发送。';
+      notifyListeners();
+      return false;
+    }
+    if (hasFailedAttachments) {
+      _errorBanner = '存在上传失败的附件，请先重试或移除后再发送。';
+      notifyListeners();
+      return false;
+    }
+    if (uploaded.any((a) => a.isImage) && !modelSupportsImages) {
+      _errorBanner = '当前模型不支持图片输入，请切换支持图片的模型或移除图片。';
+      notifyListeners();
+      return false;
+    }
+
     final accountKey = _activeAccountKey;
     final targetThreadId = _threadId;
     if (accountKey == null) return false;
+
+    final requestId =
+        uploaded.isNotEmpty ? (_draftRequestId ?? generateRequestToken()) : generateRequestToken();
+    final digest = uploaded.isNotEmpty
+        ? AttachmentUtils.computeAttachmentDigest(uploaded.map((a) => a.id))
+        : null;
 
     _sending = true;
     _errorBanner = null;
@@ -452,9 +776,13 @@ class ChatState extends ChangeNotifier {
     try {
       await _authState.api.sendMessage(
         targetThreadId,
-        requestId: generateRequestToken(),
+        requestId: requestId,
         text: text,
+        attachmentDigest: digest,
       );
+      _draftRequestId = null;
+      _stagedAttachments = const [];
+      _hasShareBanner = false;
       unawaited(_cache.saveDraft(accountKey, targetThreadId, ''));
       if (!enableSse) {
         await refreshSnapshot();
@@ -467,6 +795,126 @@ class ChatState extends ChangeNotifier {
       _sending = false;
       notifyListeners();
     }
+  }
+
+  Future<void> deleteHistoryAttachment(String attachmentId) async {
+    _errorBanner = null;
+    try {
+      await _authState.api.deleteAttachment(
+        _threadId,
+        attachmentId: attachmentId,
+      );
+      final accountKey = _activeAccountKey;
+      if (accountKey != null) {
+        _markAttachmentDeleted(accountKey, _threadId, attachmentId);
+      }
+    } on ApiException catch (e) {
+      _errorBanner = e.message;
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteOutputFile(String outputId) async {
+    _errorBanner = null;
+    try {
+      await _authState.api.deleteOutput(_threadId, outputId: outputId);
+      final accountKey = _activeAccountKey;
+      if (accountKey != null) {
+        _markOutputDeleted(accountKey, _threadId, outputId);
+      }
+    } on ApiException catch (e) {
+      _errorBanner = e.message;
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadAndOpenAttachment(HistoryAttachment file) async {
+    if (file.deleted || _busyFileIds.contains(file.id)) return;
+    _busyFileIds.add(file.id);
+    _errorBanner = null;
+    notifyListeners();
+    try {
+      final localPath = await _downloadPath(file.id, file.name);
+      await _authState.api.downloadAttachment(
+        _threadId,
+        attachmentId: file.id,
+        savePath: localPath,
+      );
+      await nativeBridge.openFile(
+        path: localPath,
+        mimeType: AttachmentUtils.mimeTypeForFormat(file.format),
+      );
+    } on ApiException catch (e) {
+      _errorBanner = e.message;
+    } catch (e) {
+      _errorBanner = '无法打开附件：$e';
+    } finally {
+      _busyFileIds.remove(file.id);
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadAndOpenOutput(OutputFileItem file) async {
+    if (file.deleted || _busyFileIds.contains(file.id)) return;
+    _busyFileIds.add(file.id);
+    _errorBanner = null;
+    notifyListeners();
+    try {
+      final localPath = await _downloadPath(file.id, file.name);
+      await _authState.api.downloadOutput(
+        _threadId,
+        outputId: file.id,
+        savePath: localPath,
+      );
+      await nativeBridge.openFile(
+        path: localPath,
+        mimeType: AttachmentUtils.mimeTypeForFormat(file.format),
+      );
+    } on ApiException catch (e) {
+      _errorBanner = e.message;
+    } catch (e) {
+      _errorBanner = '无法打开产出文件：$e';
+    } finally {
+      _busyFileIds.remove(file.id);
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadAndShareOutput(OutputFileItem file) async {
+    if (file.deleted || _busyFileIds.contains(file.id)) return;
+    _busyFileIds.add(file.id);
+    _errorBanner = null;
+    notifyListeners();
+    try {
+      final localPath = await _downloadPath(file.id, file.name);
+      await _authState.api.downloadOutput(
+        _threadId,
+        outputId: file.id,
+        savePath: localPath,
+      );
+      await nativeBridge.shareFile(
+        path: localPath,
+        mimeType: AttachmentUtils.mimeTypeForFormat(file.format),
+        title: file.name,
+      );
+    } on ApiException catch (e) {
+      _errorBanner = e.message;
+    } catch (e) {
+      _errorBanner = '无法分享产出文件：$e';
+    } finally {
+      _busyFileIds.remove(file.id);
+      notifyListeners();
+    }
+  }
+
+  Future<String> _downloadPath(String id, String fileName) async {
+    final dir = await getTemporaryDirectory();
+    final targetDir = Directory(p.join(dir.path, 'assistant_files'));
+    if (!targetDir.existsSync()) {
+      await targetDir.create(recursive: true);
+    }
+    final safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    return p.join(targetDir.path, '${id}_$safeName');
   }
 
   Future<void> stopActiveReply() async {

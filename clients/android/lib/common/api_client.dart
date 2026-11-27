@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 
 import '../models/auth_session.dart';
@@ -333,6 +335,7 @@ class ApiClient {
     String threadId, {
     required String requestId,
     required String text,
+    String? attachmentDigest,
   }) async {
     try {
       await _dio.post<Map<String, dynamic>>(
@@ -340,8 +343,108 @@ class ApiClient {
         data: {
           'requestId': requestId,
           'text': text,
+          'attachmentDigest': ?attachmentDigest,
         },
         options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  String attachmentUrl(String threadId, String attachmentId) {
+    final base = AppConfig.normalizeServerUrl(_serverUrlProvider());
+    return '$base${threadBasePath(threadId)}/attachments/${Uri.encodeComponent(attachmentId)}';
+  }
+
+  Future<void> uploadAttachment(
+    String threadId, {
+    required String attachmentId,
+    required String draftRequestId,
+    required String fileName,
+    required File file,
+    void Function(int sent, int total)? onSendProgress,
+  }) async {
+    try {
+      final length = await file.length();
+      await _dio.put<Map<String, dynamic>>(
+        '${threadBasePath(threadId)}/attachments/${Uri.encodeComponent(attachmentId)}',
+        data: file.openRead(),
+        onSendProgress: onSendProgress,
+        options: Options(
+          contentType: 'application/octet-stream',
+          sendTimeout: const Duration(minutes: 2),
+          receiveTimeout: const Duration(minutes: 2),
+          headers: {
+            Headers.contentLengthHeader: length,
+            'X-Upload-Request': draftRequestId,
+            'X-Filename': Uri.encodeComponent(fileName),
+          },
+        ),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> deleteAttachment(
+    String threadId, {
+    required String attachmentId,
+    String? draftRequestId,
+  }) async {
+    try {
+      await _dio.delete<void>(
+        '${threadBasePath(threadId)}/attachments/${Uri.encodeComponent(attachmentId)}',
+        options: Options(
+          headers: draftRequestId != null
+              ? {'X-Upload-Request': draftRequestId}
+              : null,
+        ),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> downloadAttachment(
+    String threadId, {
+    required String attachmentId,
+    required String savePath,
+  }) async {
+    try {
+      await _dio.download(
+        '${threadBasePath(threadId)}/attachments/${Uri.encodeComponent(attachmentId)}',
+        savePath,
+        options: Options(receiveTimeout: const Duration(minutes: 2)),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> downloadOutput(
+    String threadId, {
+    required String outputId,
+    required String savePath,
+  }) async {
+    try {
+      await _dio.download(
+        '${threadBasePath(threadId)}/outputs/${Uri.encodeComponent(outputId)}',
+        savePath,
+        options: Options(receiveTimeout: const Duration(minutes: 2)),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> deleteOutput(
+    String threadId, {
+    required String outputId,
+  }) async {
+    try {
+      await _dio.delete<void>(
+        '${threadBasePath(threadId)}/outputs/${Uri.encodeComponent(outputId)}',
       );
     } on DioException catch (e) {
       throw _mapDioException(e);
