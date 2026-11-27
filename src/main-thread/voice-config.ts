@@ -21,9 +21,11 @@ export function configuredVoice(env: NodeJS.ProcessEnv): VoiceRuntime | undefine
 	if (asrProvider !== "aliyun" || ttsProvider !== "volcengine") return undefined;
 
 	const aliyunApiKey = env.ASSISTANT_VOICE_ALIYUN_API_KEY?.trim();
+	const volcApiKey = env.ASSISTANT_VOICE_VOLC_API_KEY?.trim();
 	const volcAppKey = env.ASSISTANT_VOICE_VOLC_APP_KEY?.trim();
 	const volcAccessKey = env.ASSISTANT_VOICE_VOLC_ACCESS_KEY?.trim();
-	if (!aliyunApiKey || !volcAppKey || !volcAccessKey) return undefined;
+	const hasVolcAuth = Boolean(volcApiKey) || (Boolean(volcAppKey) && Boolean(volcAccessKey));
+	if (!aliyunApiKey || !hasVolcAuth) return undefined;
 
 	const defaultVoice = env.ASSISTANT_VOICE_DEFAULT_VOICE?.trim() || defaultVolcengineVoice;
 	const voices = parseVoices(env.ASSISTANT_VOICE_VOICES, defaultVoice);
@@ -37,8 +39,7 @@ export function configuredVoice(env: NodeJS.ProcessEnv): VoiceRuntime | undefine
 	});
 
 	const tts = new VolcengineTtsProvider({
-		appKey: volcAppKey,
-		accessKey: volcAccessKey,
+		...(volcApiKey ? { apiKey: volcApiKey } : { appKey: volcAppKey, accessKey: volcAccessKey }),
 		resourceId: env.ASSISTANT_VOICE_VOLC_RESOURCE_ID?.trim() || defaultVolcengineResourceId,
 		url: env.ASSISTANT_VOICE_VOLC_TTS_URL?.trim() || defaultVolcengineTtsUrl,
 	});

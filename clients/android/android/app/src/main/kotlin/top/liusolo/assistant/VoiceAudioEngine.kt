@@ -269,11 +269,42 @@ class VoiceAudioEngine(
         audioManager.requestAudioFocus(req)
 
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        applySpeakerRouting(speakerphone)
+        applyInitialAudioRouting(speakerphone)
+    }
+
+    private fun applyInitialAudioRouting(defaultSpeakerphone: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val external = findExternalHeadsetDevice()
+            if (external != null) {
+                audioManager.setCommunicationDevice(external.first)
+                speakerphoneEnabled.set(false)
+                postEvent(
+                    mapOf(
+                        "type" to "route_changed",
+                        "route" to external.second,
+                        "externalAvailable" to true,
+                    ),
+                )
+                return
+            }
+        }
+        applySpeakerRouting(defaultSpeakerphone)
     }
 
     private fun applySpeakerRouting(enabled: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val external = findExternalHeadsetDevice()
+            if (!enabled && external != null) {
+                audioManager.setCommunicationDevice(external.first)
+                postEvent(
+                    mapOf(
+                        "type" to "route_changed",
+                        "route" to external.second,
+                        "externalAvailable" to true,
+                    ),
+                )
+                return
+            }
             val targetType = if (enabled) {
                 AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
             } else {
@@ -283,11 +314,39 @@ class VoiceAudioEngine(
                 .firstOrNull { it.type == targetType }
             if (targetDevice != null) {
                 audioManager.setCommunicationDevice(targetDevice)
+                postEvent(
+                    mapOf(
+                        "type" to "route_changed",
+                        "route" to if (enabled) "speaker" else "earpiece",
+                        "externalAvailable" to (external != null),
+                    ),
+                )
                 return
             }
         }
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = enabled
+        postEvent(
+            mapOf(
+                "type" to "route_changed",
+                "route" to if (enabled) "speaker" else "earpiece",
+                "externalAvailable" to false,
+            ),
+        )
+    }
+
+    private fun findExternalHeadsetDevice(): Pair<AudioDeviceInfo, String>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val devices = audioManager.availableCommunicationDevices
+        val ble = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+        if (ble != null) return ble to "bluetooth"
+        val sco = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        if (sco != null) return sco to "bluetooth"
+        val usb = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+        if (usb != null) return usb to "wired"
+        val wired = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+        if (wired != null) return wired to "wired"
+        return null
     }
 
     private fun restoreAudioState() {

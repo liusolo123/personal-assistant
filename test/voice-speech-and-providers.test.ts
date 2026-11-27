@@ -149,6 +149,16 @@ test("configuredVoice loads env credentials cleanly and degrades when disabled o
 	]);
 	assert.equal(speechRateToVolcOffset(1.15), 15);
 	assert.equal(speechRateToVolcOffset(0.8), -20);
+
+	// TokenPlan single API Key mode (no App ID / Access Token required).
+	const tokenPlanRuntime = configuredVoice({
+		ASSISTANT_VOICE_ENABLED: "1",
+		ASSISTANT_VOICE_ALIYUN_API_KEY: "sk-aliyun-secret",
+		ASSISTANT_VOICE_VOLC_API_KEY: "volc-tokenplan-key",
+	});
+	assert(tokenPlanRuntime);
+	assert.equal(tokenPlanRuntime.enabled, true);
+	assert.equal(tokenPlanRuntime.defaultVoice, defaultVolcengineVoice);
 });
 
 // --- 3. Aliyun fun-asr-realtime WebSocket protocol test ---

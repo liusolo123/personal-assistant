@@ -391,8 +391,9 @@ export function decodeVolcFrame(raw: Buffer): VolcServerFrame | undefined {
 }
 
 export type VolcengineTtsConfig = {
-	appKey: string;
-	accessKey: string;
+	apiKey?: string;
+	appKey?: string;
+	accessKey?: string;
 	resourceId?: string;
 	url?: string;
 };
@@ -412,12 +413,14 @@ type ActiveVolcTurn = {
 };
 
 export class VolcengineTtsProvider implements TtsProvider {
-	readonly #appKey: string;
-	readonly #accessKey: string;
+	readonly #apiKey: string | undefined;
+	readonly #appKey: string | undefined;
+	readonly #accessKey: string | undefined;
 	readonly #resourceId: string;
 	readonly #url: string;
 
 	constructor(config: VolcengineTtsConfig) {
+		this.#apiKey = config.apiKey;
 		this.#appKey = config.appKey;
 		this.#accessKey = config.accessKey;
 		this.#resourceId = config.resourceId ?? defaultVolcengineResourceId;
@@ -425,12 +428,17 @@ export class VolcengineTtsProvider implements TtsProvider {
 	}
 
 	async connect(): Promise<TtsConnection> {
-		const ws = openClientWebSocket(this.#url, {
-			"X-Api-App-Key": this.#appKey,
-			"X-Api-Access-Key": this.#accessKey,
+		const headers: Record<string, string> = {
 			"X-Api-Resource-Id": this.#resourceId,
 			"X-Api-Connect-Id": randomUUID(),
-		});
+		};
+		if (this.#apiKey) {
+			headers["x-api-key"] = this.#apiKey;
+		} else {
+			if (this.#appKey) headers["X-Api-App-Key"] = this.#appKey;
+			if (this.#accessKey) headers["X-Api-Access-Key"] = this.#accessKey;
+		}
+		const ws = openClientWebSocket(this.#url, headers);
 		ws.binaryType = "arraybuffer";
 
 		let closed = false;

@@ -56,6 +56,7 @@ class VoiceCallState extends ChangeNotifier {
   VoiceCallPhase _phase = VoiceCallPhase.idle;
   bool _muted = false;
   bool _speakerphone = true;
+  String _audioRoute = 'speaker';
   double _audioLevel = 0.0;
   String? _liveUserText;
   String? _liveAssistantText;
@@ -75,6 +76,7 @@ class VoiceCallState extends ChangeNotifier {
   VoiceCallPhase get phase => _phase;
   bool get muted => _muted;
   bool get speakerphone => _speakerphone;
+  String get audioRoute => _audioRoute;
   double get audioLevel => _audioLevel;
   String? get liveUserText => _liveUserText;
   String? get liveAssistantText => _liveAssistantText;
@@ -148,6 +150,7 @@ class VoiceCallState extends ChangeNotifier {
     _phase = VoiceCallPhase.connecting;
     _muted = false;
     _speakerphone = true;
+    _audioRoute = 'speaker';
     _audioLevel = 0.0;
     _liveUserText = null;
     _liveAssistantText = null;
@@ -352,6 +355,7 @@ class VoiceCallState extends ChangeNotifier {
   Future<void> toggleSpeakerphone() async {
     if (!isActive) return;
     _speakerphone = !_speakerphone;
+    _audioRoute = _speakerphone ? 'speaker' : 'earpiece';
     notifyListeners();
     if (_audioStarted) {
       await _audioBridge.setSpeakerphone(_speakerphone);
@@ -552,6 +556,9 @@ class VoiceCallState extends ChangeNotifier {
     if (gen != _sessionGeneration || !isActive) return;
     if (!_audioStarted) {
       _audioStarted = true;
+      _audioSub = _audioBridge.events().listen(
+        (event) => _handleAudioEvent(gen, event),
+      );
       try {
         await _audioBridge.start(speakerphone: _speakerphone);
       } catch (e) {
@@ -563,9 +570,6 @@ class VoiceCallState extends ChangeNotifier {
         await _audioBridge.stop();
         return;
       }
-      _audioSub = _audioBridge.events().listen(
-        (event) => _handleAudioEvent(gen, event),
-      );
     }
     await _audioBridge.setMuted(_muted);
     if (gen != _sessionGeneration || !isActive) return;
@@ -678,6 +682,13 @@ class VoiceCallState extends ChangeNotifier {
       case VoiceAudioEventType.level:
         _audioLevel = _muted ? 0.0 : event.level;
         notifyListeners();
+      case VoiceAudioEventType.routeChanged:
+        final route = event.route;
+        if (route != null && route.isNotEmpty) {
+          _audioRoute = route;
+          _speakerphone = route == 'speaker';
+          notifyListeners();
+        }
       case VoiceAudioEventType.audioFocusLost:
         unawaited(endCall(errorMessage: '音频焦点被其他应用占用，通话已结束。'));
       case VoiceAudioEventType.error:

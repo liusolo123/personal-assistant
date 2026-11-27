@@ -5,6 +5,7 @@ enum VoiceAudioEventType {
   speechStart,
   speechEnd,
   level,
+  routeChanged,
   audioFocusLost,
   error,
 }
@@ -15,6 +16,8 @@ class VoiceAudioEvent {
     this.pcm,
     this.bargeIn = false,
     this.level = 0.0,
+    this.route,
+    this.externalAvailable = false,
     this.message,
   });
 
@@ -30,6 +33,15 @@ class VoiceAudioEvent {
   const VoiceAudioEvent.level(double level)
     : this._(type: VoiceAudioEventType.level, level: level);
 
+  const VoiceAudioEvent.routeChanged({
+    required String route,
+    bool externalAvailable = false,
+  }) : this._(
+         type: VoiceAudioEventType.routeChanged,
+         route: route,
+         externalAvailable: externalAvailable,
+       );
+
   const VoiceAudioEvent.audioFocusLost()
     : this._(type: VoiceAudioEventType.audioFocusLost);
 
@@ -40,6 +52,8 @@ class VoiceAudioEvent {
   final Uint8List? pcm;
   final bool bargeIn;
   final double level;
+  final String? route;
+  final bool externalAvailable;
   final String? message;
 
   static VoiceAudioEvent? fromMap(Map<Object?, Object?> map) {
@@ -60,6 +74,13 @@ class VoiceAudioEvent {
       case 'level':
         final value = (map['value'] as num?)?.toDouble() ?? 0.0;
         return VoiceAudioEvent.level(value.clamp(0.0, 1.0));
+      case 'route_changed':
+        final route = map['route'] as String?;
+        if (route == null || route.isEmpty) return null;
+        return VoiceAudioEvent.routeChanged(
+          route: route,
+          externalAvailable: map['externalAvailable'] as bool? ?? false,
+        );
       case 'audio_focus_lost':
         return const VoiceAudioEvent.audioFocusLost();
       case 'error':

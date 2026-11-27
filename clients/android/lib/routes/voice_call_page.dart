@@ -127,6 +127,32 @@ class _VoiceCallPageState extends State<VoiceCallPage>
     return '$minutes:$seconds';
   }
 
+  IconData _audioRouteIcon(String route) {
+    switch (route) {
+      case 'bluetooth':
+        return Icons.bluetooth_audio_rounded;
+      case 'wired':
+        return Icons.headset_mic_rounded;
+      case 'speaker':
+        return Icons.volume_up_rounded;
+      default:
+        return Icons.hearing_rounded;
+    }
+  }
+
+  String _audioRouteLabel(String route) {
+    switch (route) {
+      case 'bluetooth':
+        return '蓝牙耳机';
+      case 'wired':
+        return '耳机';
+      case 'speaker':
+        return '扬声器';
+      default:
+        return '听筒';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppTheme.paletteOf(context);
@@ -414,11 +440,11 @@ class _VoiceCallPageState extends State<VoiceCallPage>
                     ),
                     _CallControlButton(
                       buttonKey: const Key('voice_speaker_button'),
-                      icon: voice.speakerphone
-                          ? Icons.volume_up_rounded
-                          : Icons.hearing_rounded,
-                      label: voice.speakerphone ? '扬声器' : '听筒',
-                      active: voice.speakerphone,
+                      icon: _audioRouteIcon(voice.audioRoute),
+                      label: _audioRouteLabel(voice.audioRoute),
+                      active: voice.speakerphone ||
+                          voice.audioRoute == 'bluetooth' ||
+                          voice.audioRoute == 'wired',
                       enabled: voice.isActive,
                       onPressed: voice.toggleSpeakerphone,
                       palette: palette,
