@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
@@ -45,6 +46,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        runOnUiThread {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         voiceAudioEngine?.stop()
         voiceAudioEngine = null
         pendingRecordPermissionResult?.success(false)
@@ -285,6 +289,17 @@ class MainActivity : FlutterActivity() {
                         val pcm = call.argument<ByteArray>("pcm")
                         if (pcm != null && pcm.isNotEmpty()) {
                             audioEngine.feedPlaybackAudio(pcm)
+                        }
+                        result.success(true)
+                    }
+                    "setKeepScreenOn" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        runOnUiThread {
+                            if (enabled) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }
                         }
                         result.success(true)
                     }

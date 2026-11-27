@@ -82,6 +82,7 @@ abstract class VoiceAudioBridge {
   Future<void> setAssistantSpeaking(bool speaking);
   Future<void> flushPlayback();
   Future<void> feedPlaybackAudio(Uint8List pcm);
+  Future<void> setKeepScreenOn(bool enabled);
   Stream<VoiceAudioEvent> events();
 }
 
@@ -170,6 +171,15 @@ class PlatformVoiceAudioBridge implements VoiceAudioBridge {
   Future<void> feedPlaybackAudio(Uint8List pcm) async {
     try {
       await _method.invokeMethod<void>('feedPlaybackAudio', {'pcm': pcm});
+    } on MissingPluginException {
+      // Ignore in test environment.
+    }
+  }
+
+  @override
+  Future<void> setKeepScreenOn(bool enabled) async {
+    try {
+      await _method.invokeMethod<void>('setKeepScreenOn', {'enabled': enabled});
     } on MissingPluginException {
       // Ignore in test environment.
     }

@@ -23,7 +23,8 @@ class VoiceCallPage extends StatefulWidget {
   State<VoiceCallPage> createState() => _VoiceCallPageState();
 }
 
-class _VoiceCallPageState extends State<VoiceCallPage> {
+class _VoiceCallPageState extends State<VoiceCallPage>
+    with WidgetsBindingObserver {
   final ScrollController _transcriptScroll = ScrollController();
   int _lastTranscriptSignature = 0;
   bool _exiting = false;
@@ -31,6 +32,7 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final directory = context.read<DirectoryState>();
@@ -48,7 +50,14 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    context.read<VoiceCallState>().onAppLifecycleChanged(state);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _transcriptScroll.dispose();
     super.dispose();
   }
@@ -78,15 +87,24 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
     });
   }
 
-  String _phaseLabel(VoiceCallPhase phase, bool muted) {
-    if (muted && phase == VoiceCallPhase.listening) {
+  String _phaseLabel(VoiceCallState voice) {
+    if (voice.waitingForExistingRequest) {
+      return '正在处理上一条消息…';
+    }
+    if (voice.phase == VoiceCallPhase.reconnecting) {
+      final attempt = voice.reconnectAttempt > 0 ? voice.reconnectAttempt : 1;
+      return '网络波动，重连中（$attempt/${voice.maxReconnectAttempts}）…';
+    }
+    if (voice.muted && voice.phase == VoiceCallPhase.listening) {
       return '已静音';
     }
-    switch (phase) {
+    switch (voice.phase) {
       case VoiceCallPhase.idle:
         return '准备中';
       case VoiceCallPhase.connecting:
         return '正在连接语音…';
+      case VoiceCallPhase.reconnecting:
+        return '正在重连…';
       case VoiceCallPhase.listening:
         return '正在聆听…';
       case VoiceCallPhase.thinking:
@@ -168,10 +186,11 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            _phaseLabel(voice.phase, voice.muted),
+                            _phaseLabel(voice),
                             key: const Key('voice_phase_label'),
                             style: TextStyle(
-                              color: voice.phase == VoiceCallPhase.error
+                              color: voice.phase == VoiceCallPhase.error ||
+                                      voice.phase == VoiceCallPhase.reconnecting
                                   ? palette.warning
                                   : palette.muted,
                               fontSize: 12.5,
@@ -203,6 +222,57 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                   ],
                 ),
               ),
+              if (voice.waitingForExistingRequest)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Container(
+                    key: const Key('voice_busy_thread_banner'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.tint,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: palette.line),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.hourglass_top_rounded,
+                          size: 18,
+                          color: palette.focus,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '当前会话正在处理上一条消息，可等待完成或手动打断接管。',
+                            style: TextStyle(
+                              color: palette.ink,
+                              fontSize: 12.5,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          key: const Key('voice_takeover_button'),
+                          onPressed: voice.takeOverBusyThread,
+                          style: TextButton.styleFrom(
+                            foregroundColor: palette.focus,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('打断接管'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               if (voice.errorMessage != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -410,6 +480,9 @@ class _VoiceWaveformOrb extends StatelessWidget {
       case VoiceCallPhase.error:
         ringColor = palette.warning;
         icon = Icons.error_outline_rounded;
+      case VoiceCallPhase.reconnecting:
+        ringColor = palette.warning;
+        icon = Icons.wifi_find_rounded;
       default:
         ringColor = muted ? palette.muted : palette.focus;
         icon = muted ? Icons.mic_off_rounded : Icons.mic_rounded;

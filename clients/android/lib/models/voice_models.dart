@@ -48,11 +48,18 @@ class VoiceStatus {
 enum VoiceCallPhase {
   idle,
   connecting,
+  reconnecting,
   listening,
   thinking,
   speaking,
   ended,
   error,
+}
+
+enum VoiceHapticType {
+  listening,
+  interrupt,
+  hangup,
 }
 
 enum VoiceSpeakerRole { user, assistant }

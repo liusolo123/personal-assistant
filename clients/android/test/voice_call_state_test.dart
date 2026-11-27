@@ -54,6 +54,7 @@ class _FakeVoiceAudioBridge implements VoiceAudioBridge {
   bool muted = false;
   bool speakerphone = true;
   bool assistantSpeaking = false;
+  bool keepScreenOn = false;
   int flushCount = 0;
   final List<Uint8List> playbackChunks = <Uint8List>[];
 
@@ -99,6 +100,11 @@ class _FakeVoiceAudioBridge implements VoiceAudioBridge {
   @override
   Future<void> feedPlaybackAudio(Uint8List pcm) async {
     playbackChunks.add(pcm);
+  }
+
+  @override
+  Future<void> setKeepScreenOn(bool enabled) async {
+    keepScreenOn = enabled;
   }
 
   @override
@@ -469,6 +475,242 @@ void main() {
       audio.eventController.add(const VoiceAudioEvent.audioFocusLost());
       await Future<void>.delayed(Duration.zero);
       expect(state.phase, VoiceCallPhase.error);
+      expect(audio.stopped, isTrue);
+
+      state.dispose();
+      await audio.dispose();
+    });
+
+    test('handles busy thread on join: waits cleanly, supports takeover and auto-resume',
+        () async {
+      final auth = await _createAuthenticatedState();
+      final audio = _FakeVoiceAudioBridge();
+      final ws = _FakeVoiceWsConnection();
+      final haptics = <VoiceHapticType>[];
+      var busy = true;
+
+      final state = VoiceCallState(
+        authState: auth,
+        audioBridge: audio,
+        wsConnector: ({required uri, required headers}) async => ws,
+        busyPollInterval: const Duration(milliseconds: 25),
+        checkThreadBusy: (_) async => busy,
+        onHaptic: haptics.add,
+      );
+
+      await state.startCall(threadId: 'main', threadTitle: '主会话');
+      expect(audio.keepScreenOn, isTrue);
+
+      ws.emitServerJson({
+        'type': 'ready',
+        'threadId': 'main',
+        'voice': 'xiaohe',
+        'sampleRate': 16000,
+        'threadBusy': true,
+        'activeRequestId': 'text-req-1',
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      // Must NOT silently kill existing request or start capturing mic.
+      expect(state.waitingForExistingRequest, isTrue);
+      expect(audio.started, isFalse);
+      expect(ws.sentJson.where((m) => m['type'] == 'interrupt'), isEmpty);
+
+      // When background text request completes, automatically resumes listening.
+      busy = false;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(state.waitingForExistingRequest, isFalse);
+      expect(audio.started, isTrue);
+      expect(haptics, contains(VoiceHapticType.listening));
+
+      // Test manual takeover on a new busy call.
+      final ws2 = _FakeVoiceWsConnection();
+      final audio2 = _FakeVoiceAudioBridge();
+      final haptics2 = <VoiceHapticType>[];
+      final state2 = VoiceCallState(
+        authState: auth,
+        audioBridge: audio2,
+        wsConnector: ({required uri, required headers}) async => ws2,
+        busyPollInterval: const Duration(seconds: 10),
+        checkThreadBusy: (_) async => true,
+        onHaptic: haptics2.add,
+      );
+      await state2.startCall(threadId: 'main', threadTitle: '主会话');
+      ws2.emitServerJson({
+        'type': 'ready',
+        'threadId': 'main',
+        'voice': 'xiaohe',
+        'sampleRate': 16000,
+        'threadBusy': true,
+        'activeRequestId': 'text-req-2',
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(state2.waitingForExistingRequest, isTrue);
+
+      await state2.takeOverBusyThread();
+      expect(state2.waitingForExistingRequest, isFalse);
+      expect(ws2.sentJson.last, {'type': 'interrupt', 'reason': 'manual'});
+      expect(audio2.started, isTrue);
+      expect(haptics2, containsAllInOrder([VoiceHapticType.interrupt, VoiceHapticType.listening]));
+
+      await state.endCall();
+      expect(audio.keepScreenOn, isFalse);
+      expect(haptics.last, VoiceHapticType.hangup);
+      await state2.endCall();
+
+      state.dispose();
+      state2.dispose();
+      await audio.dispose();
+      await audio2.dispose();
+    });
+
+    test('auto-hangs up on idle timeout and on background > grace period (resumes within grace)',
+        () async {
+      final auth = await _createAuthenticatedState();
+      final audio = _FakeVoiceAudioBridge();
+      final ws = _FakeVoiceWsConnection();
+
+      final state = VoiceCallState(
+        authState: auth,
+        audioBridge: audio,
+        wsConnector: ({required uri, required headers}) async => ws,
+        idleTimeout: const Duration(milliseconds: 70),
+        backgroundGracePeriod: const Duration(milliseconds: 60),
+        onHaptic: (_) {},
+      );
+
+      await state.startCall(threadId: 'main', threadTitle: '主会话');
+      ws.emitServerJson({
+        'type': 'ready',
+        'threadId': 'main',
+        'voice': 'xiaohe',
+        'sampleRate': 16000,
+        'threadBusy': false,
+        'activeRequestId': null,
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      // Pause and resume within grace period -> must stay active.
+      state.onAppLifecycleChanged(AppLifecycleState.paused);
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      state.onAppLifecycleChanged(AppLifecycleState.resumed);
+      // Also emit speechStart to keep idle timer alive.
+      audio.eventController.add(const VoiceAudioEvent.speechStart());
+      await Future<void>.delayed(const Duration(milliseconds: 45));
+      expect(state.isActive, isTrue);
+
+      // Now let idle timeout fire.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(state.phase, VoiceCallPhase.error);
+      expect(state.errorMessage, contains('5 分钟'));
+      expect(audio.stopped, isTrue);
+      expect(audio.keepScreenOn, isFalse);
+
+      // Start second call and test background > grace period.
+      final ws2 = _FakeVoiceWsConnection();
+      final audio2 = _FakeVoiceAudioBridge();
+      final state2 = VoiceCallState(
+        authState: auth,
+        audioBridge: audio2,
+        wsConnector: ({required uri, required headers}) async => ws2,
+        idleTimeout: const Duration(seconds: 30),
+        backgroundGracePeriod: const Duration(milliseconds: 50),
+        onHaptic: (_) {},
+      );
+      await state2.startCall(threadId: 'main', threadTitle: '主会话');
+      ws2.emitServerJson({
+        'type': 'ready',
+        'threadId': 'main',
+        'voice': 'xiaohe',
+        'sampleRate': 16000,
+        'threadBusy': false,
+        'activeRequestId': null,
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      state2.onAppLifecycleChanged(AppLifecycleState.paused);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(state2.phase, VoiceCallPhase.error);
+      expect(state2.errorMessage, contains('后台超过 15 秒'));
+      expect(audio2.stopped, isTrue);
+      expect(audio2.keepScreenOn, isFalse);
+
+      state.dispose();
+      state2.dispose();
+      await audio.dispose();
+      await audio2.dispose();
+    });
+
+    test('auto-reconnects up to 2 times on unexpected drop, pauses mic, and ends gracefully on timeout',
+        () async {
+      final auth = await _createAuthenticatedState();
+      final audio = _FakeVoiceAudioBridge();
+      final ws1 = _FakeVoiceWsConnection();
+      final ws2 = _FakeVoiceWsConnection();
+      var connectCalls = 0;
+
+      final state = VoiceCallState(
+        authState: auth,
+        audioBridge: audio,
+        reconnectWindow: const Duration(seconds: 2),
+        maxReconnectAttempts: 2,
+        reconnectBaseDelay: const Duration(milliseconds: 25),
+        onHaptic: (_) {},
+        wsConnector: ({required uri, required headers}) async {
+          connectCalls++;
+          if (connectCalls == 1) return ws1;
+          if (connectCalls == 2) {
+            throw const VoiceWsConnectException('temporary drop');
+          }
+          if (connectCalls == 3) return ws2;
+          throw const VoiceWsConnectException('offline');
+        },
+      );
+
+      await state.startCall(threadId: 'main', threadTitle: '主会话');
+      ws1.emitServerJson({
+        'type': 'ready',
+        'threadId': 'main',
+        'voice': 'xiaohe',
+        'sampleRate': 16000,
+        'threadBusy': false,
+        'activeRequestId': null,
+      });
+      ws1.emitServerJson({
+        'type': 'asr_final',
+        'text': '已保存的一句话',
+        'turnId': 't1',
+        'requestId': 'voice-t1',
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      // Unexpected drop on ws1 -> pauses recording & reconnects (attempt 1 fails, attempt 2 succeeds).
+      await ws1.close(1006, 'network lost');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(state.phase, VoiceCallPhase.reconnecting);
+      expect(audio.muted, isTrue);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(connectCalls, 3);
+      ws2.emitServerJson({
+        'type': 'ready',
+        'threadId': 'main',
+        'voice': 'xiaohe',
+        'sampleRate': 16000,
+        'threadBusy': false,
+        'activeRequestId': null,
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(state.phase, VoiceCallPhase.listening);
+      expect(audio.muted, isFalse);
+
+      // Drop again when all retries fail -> gracefully ends while keeping transcripts.
+      await ws2.close(1006, 'offline');
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      expect(state.phase, VoiceCallPhase.error);
+      expect(state.errorMessage, contains('重连超时'));
+      expect(state.transcripts, hasLength(1));
+      expect(state.transcripts.first.text, '已保存的一句话');
       expect(audio.stopped, isTrue);
 
       state.dispose();
