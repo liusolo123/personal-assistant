@@ -80,6 +80,7 @@ export type VoiceRuntime = {
 	createChunker?: () => SpeechChunker;
 	heartbeatIntervalMs?: number;
 	heartbeatTimeoutMs?: number;
+	slowToolTransitionMs?: number;
 	maxAudioFrameBytes?: number;
 	now?: () => number;
 };

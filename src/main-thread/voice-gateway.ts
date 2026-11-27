@@ -4,6 +4,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { MainEvent, MainThread } from "./main-thread.ts";
 import type { ThreadDirectory } from "./thread-directory.ts";
+import { SpeechSanitizerChunker } from "./voice-speech.ts";
 import {
 	type AsrContextTurn,
 	type AsrSession,
@@ -21,10 +22,32 @@ import { acceptWebSocket, rejectUpgrade, type WsConnection } from "./ws-server.t
 
 const defaultHeartbeatIntervalMs = 20_000;
 const defaultHeartbeatTimeoutMs = 40_000;
+const defaultSlowToolTransitionMs = 1_800;
 const defaultMaxAudioFrameBytes = 64 * 1024;
 const maxPendingAudioChunks = 50;
 const maxAsrContextChars = 200;
 const threadIdPattern = /^[0-9a-f-]{36}$/;
+
+export function toolTransitionPhrase(label: string): string | undefined {
+	if (!label || label === "正在思考") return undefined;
+	switch (label) {
+		case "正在搜索网页":
+		case "正在读取网页":
+			return "我帮你查一下网页，稍等。";
+		case "正在操作工作区":
+		case "正在生成文件":
+			return "我在帮你处理文件，稍等一下。";
+		case "正在处理目标与记录":
+		case "正在更新长期记忆":
+		case "正在管理定时任务":
+			return "我帮你查一下记录，稍等。";
+		case "正在查阅历史记录":
+		case "正在整理旁聊":
+			return "我翻一下之前的记录，稍等。";
+		default:
+			return "我正在处理，稍等一下。";
+	}
+}
 
 type ActiveVoiceTurn = {
 	readonly turnId: string;
@@ -33,6 +56,9 @@ type ActiveVoiceTurn = {
 	requestSettled: boolean;
 	requestStatus?: "completed" | "interrupted" | "failed";
 	interrupted: boolean;
+	hasTextDelta: boolean;
+	transitionSpoken: boolean;
+	slowToolTimer?: NodeJS.Timeout;
 	ttsStartPromise?: Promise<TtsTurnSession | undefined>;
 	ttsSession?: TtsTurnSession;
 	pendingTtsChunks: string[];
@@ -146,6 +172,7 @@ class VoiceSession {
 	readonly #now: () => number;
 	readonly #heartbeatIntervalMs: number;
 	readonly #heartbeatTimeoutMs: number;
+	readonly #slowToolTransitionMs: number;
 	readonly #maxAudioFrameBytes: number;
 	readonly #unsubscribeThread: () => void;
 	#heartbeatTimer: NodeJS.Timeout | undefined;
@@ -180,6 +207,7 @@ class VoiceSession {
 		this.#now = runtime.now ?? Date.now;
 		this.#heartbeatIntervalMs = runtime.heartbeatIntervalMs ?? defaultHeartbeatIntervalMs;
 		this.#heartbeatTimeoutMs = runtime.heartbeatTimeoutMs ?? defaultHeartbeatTimeoutMs;
+		this.#slowToolTransitionMs = runtime.slowToolTransitionMs ?? defaultSlowToolTransitionMs;
 		this.#maxAudioFrameBytes = runtime.maxAudioFrameBytes ?? defaultMaxAudioFrameBytes;
 		this.#voice = runtime.defaultVoice;
 		this.#speechRate = runtime.defaultSpeechRate;
@@ -395,9 +423,11 @@ class VoiceSession {
 		const turn: ActiveVoiceTurn = {
 			turnId,
 			requestId,
-			chunker: this.#runtime.createChunker?.() ?? passthroughChunker(),
+			chunker: this.#runtime.createChunker?.() ?? new SpeechSanitizerChunker(),
 			requestSettled: false,
 			interrupted: false,
+			hasTextDelta: false,
+			transitionSpoken: false,
 			pendingTtsChunks: [],
 			ttsTextFinished: false,
 			ttsStarted: false,
@@ -427,9 +457,12 @@ class VoiceSession {
 				requestId: turn.requestId,
 				label: event.data.label,
 			});
+			this.#updateSlowToolTimer(turn, event.data.label);
 			return;
 		}
 		if (event.type === "delta" && event.data.requestId === turn.requestId) {
+			turn.hasTextDelta = true;
+			this.#clearSlowToolTimer(turn);
 			this.#send({
 				type: "assistant_delta",
 				turnId: turn.turnId,
@@ -444,6 +477,7 @@ class VoiceSession {
 		if (event.type === "request" && event.data.requestId === turn.requestId) {
 			const { status, errorSummary } = event.data;
 			if (status !== "completed" && status !== "interrupted" && status !== "failed") return;
+			this.#clearSlowToolTimer(turn);
 			turn.requestSettled = true;
 			turn.requestStatus = status;
 			if (status === "completed") {
@@ -580,7 +614,37 @@ class VoiceSession {
 		return this.#ttsConnectionPromise;
 	}
 
+	#clearSlowToolTimer(turn: ActiveVoiceTurn): void {
+		if (!turn.slowToolTimer) return;
+		clearTimeout(turn.slowToolTimer);
+		turn.slowToolTimer = undefined;
+	}
+
+	#updateSlowToolTimer(turn: ActiveVoiceTurn, label: string | null): void {
+		this.#clearSlowToolTimer(turn);
+		if (!label || turn.transitionSpoken || turn.hasTextDelta || turn.ttsStarted) return;
+		const phrase = toolTransitionPhrase(label);
+		if (!phrase || this.#slowToolTransitionMs <= 0) return;
+		turn.slowToolTimer = setTimeout(() => {
+			turn.slowToolTimer = undefined;
+			if (
+				this.#closed ||
+				turn.interrupted ||
+				this.#turn !== turn ||
+				turn.transitionSpoken ||
+				turn.hasTextDelta ||
+				turn.ttsStarted
+			) {
+				return;
+			}
+			turn.transitionSpoken = true;
+			this.#enqueueTtsChunk(turn, phrase);
+		}, this.#slowToolTransitionMs);
+		turn.slowToolTimer.unref();
+	}
+
 	#cancelTurnTts(turn: ActiveVoiceTurn): void {
+		this.#clearSlowToolTimer(turn);
 		turn.pendingTtsChunks.length = 0;
 		if (turn.ttsSession) {
 			void turn.ttsSession.cancel().catch(() => {});
@@ -671,6 +735,7 @@ class VoiceSession {
 		const turn = this.#turn;
 		this.#turn = undefined;
 		if (turn) {
+			this.#clearSlowToolTimer(turn);
 			turn.interrupted = true;
 			turn.pendingTtsChunks.length = 0;
 			if (turn.ttsSession) void turn.ttsSession.cancel().catch(() => {});
@@ -682,17 +747,6 @@ class VoiceSession {
 		if (conn) await conn.close().catch(() => {});
 		this.#onEnded();
 	}
-}
-
-function passthroughChunker(): SpeechChunker {
-	return {
-		push(delta: string) {
-			return delta ? [delta] : [];
-		},
-		flush() {
-			return [];
-		},
-	};
 }
 
 function parseClientMessage(value: unknown): ClientVoiceMessage | undefined {

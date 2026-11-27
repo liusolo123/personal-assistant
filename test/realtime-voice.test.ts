@@ -230,7 +230,7 @@ test("barge-in interrupt aborts in-flight generation or stops TTS only when text
 				queueMicrotask(() => {
 					const partial: AssistantMessage = {
 						role: "assistant",
-						content: [{ type: "text", text: "前半句" }],
+						content: [{ type: "text", text: "前半句已经说完。" }],
 						api: "faux",
 						provider: "faux",
 						model: "faux-voice",
@@ -247,7 +247,7 @@ test("barge-in interrupt aborts in-flight generation or stops TTS only when text
 					};
 					stream.push({ type: "start", partial });
 					stream.push({ type: "text_start", contentIndex: 0, partial });
-					stream.push({ type: "text_delta", contentIndex: 0, delta: "前半句", partial });
+					stream.push({ type: "text_delta", contentIndex: 0, delta: "前半句已经说完。", partial });
 					const onAbort = () => {
 						slowModelAborted = true;
 						stream.push({

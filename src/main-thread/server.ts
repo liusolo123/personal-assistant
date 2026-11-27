@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { configuredSearch } from "./anysearch.ts";
 import { listenMainThread } from "./http.ts";
 import { ThreadDirectory } from "./thread-directory.ts";
+import { configuredVoice } from "./voice-config.ts";
 import { WebAuth } from "./web-auth.ts";
 import { WebAuthStore } from "./web-auth-store.ts";
 
@@ -34,7 +35,10 @@ try {
 		},
 	});
 	// The shared entrance authenticates requests before forwarding them over an OS-protected socket.
-	const server = await listenMainThread(directory, socket ?? port, auth, { trustProxyAuth: socket !== undefined });
+	const server = await listenMainThread(directory, socket ?? port, auth, {
+		trustProxyAuth: socket !== undefined,
+		voice: configuredVoice(process.env),
+	});
 	if (socket) chmodSync(socket, 0o660);
 	const address = server.address();
 	console.log(
