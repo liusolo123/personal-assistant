@@ -5,27 +5,47 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F8FC" />
 		<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12161D" />
-		<title>登录 | 个人助理</title>
-		<link rel="icon" href="data:," />
+		<title>登录 | Clio</title>
+		<link
+			rel="icon"
+			type="image/svg+xml"
+			href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%230A0A0A'/%3E%3Cg transform='translate(32 32.5) scale(.31)'%3E%3Cg transform='rotate(-28)'%3E%3Cpath d='M-68 0A68 21 0 0 1 68 0' fill='none' stroke='%23fff' stroke-width='7' stroke-linecap='round'/%3E%3C/g%3E%3Cpath d='M30.56 32.70A44 44 0 1 1 30.56-32.70L16.67-17.84A24 24 0 1 0 16.67 17.84Z' fill='%23fff'/%3E%3Cg transform='rotate(-28)'%3E%3Cpath d='M68 0A68 21 0 0 1-68 0' fill='none' stroke='%230A0A0A' stroke-width='15' stroke-linecap='round'/%3E%3Cpath d='M68 0A68 21 0 0 1-68 0' fill='none' stroke='%23fff' stroke-width='7' stroke-linecap='round'/%3E%3C/g%3E%3Ccircle cx='52' cy='-28' r='14' fill='%230A0A0A'/%3E%3Cpath d='M52-41.5Q52-30.2 65.5-28Q52-25.8 52-14.5Q52-25.8 38.5-28Q52-30.2 52-41.5Z' fill='%23fff'/%3E%3C/g%3E%3C/svg%3E"
+		/>
 		<link rel="stylesheet" href="/login.css" />
 	</head>
 	<body>
 		<main class="folio" aria-labelledby="login-heading">
 			<header>
-				<svg
-					aria-hidden="true"
-					class="mark"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="1.7"
-					stroke-linecap="round"
-					stroke-linejoin="round"
-				>
-					<path d="M3 5.5h13v9H9l-3 3v-3H3z" />
-					<path d="M11 18h5l2.5 2.5V18H21V9.5h-2" />
+				<svg aria-hidden="true" class="mark" viewBox="0 0 256 256">
+					<defs>
+						<mask id="clio-login-c" maskUnits="userSpaceOnUse" x="-100" y="-100" width="200" height="200">
+							<rect x="-100" y="-100" width="200" height="200" fill="#FFFFFF" />
+							<g transform="rotate(-28)">
+								<path d="M 68 0 A 68 21 0 0 1 -68 0" fill="none" stroke="#000000" stroke-width="15" stroke-linecap="round" />
+							</g>
+							<circle cx="52" cy="-28" r="15" fill="#000000" />
+						</mask>
+						<mask id="clio-login-o" maskUnits="userSpaceOnUse" x="-100" y="-100" width="200" height="200">
+							<rect x="-100" y="-100" width="200" height="200" fill="#FFFFFF" />
+							<circle cx="52" cy="-28" r="15" fill="#000000" />
+						</mask>
+					</defs>
+					<g transform="translate(128, 130) scale(1.48)">
+						<g mask="url(#clio-login-o)">
+							<g transform="rotate(-28)">
+								<path d="M -68 0 A 68 21 0 0 1 68 0" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round" />
+							</g>
+						</g>
+						<path d="M 29.44 32.70 A 44 44 0 1 1 29.44 -32.70 L 16.06 -17.84 A 24 24 0 1 0 16.06 17.84 Z" fill="currentColor" mask="url(#clio-login-c)" />
+						<g mask="url(#clio-login-o)">
+							<g transform="rotate(-28)">
+								<path d="M 68 0 A 68 21 0 0 1 -68 0" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round" />
+							</g>
+						</g>
+						<path d="M 52 -41.5 Q 52 -30.2 65.5 -28 Q 52 -25.8 52 -14.5 Q 52 -25.8 38.5 -28 Q 52 -30.2 52 -41.5 Z" fill="currentColor" />
+					</g>
 				</svg>
-				<h1 id="login-heading">登录个人助理</h1>
+				<h1 id="login-heading">登录 Clio</h1>
 			</header>
 			<form action="/login" method="post">
 				<input type="hidden" name="next" value="{{next}}" />

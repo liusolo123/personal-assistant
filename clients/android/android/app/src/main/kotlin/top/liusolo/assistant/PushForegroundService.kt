@@ -68,8 +68,8 @@ class PushForegroundService : Service() {
     private fun startForegroundNotification() {
         NotificationHelper.ensureChannels(this)
         val notification = NotificationCompat.Builder(this, NotificationHelper.CHANNEL_FG_SERVICE)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("个人助理")
+            .setSmallIcon(R.drawable.ic_stat_clio)
+            .setContentTitle("Clio")
             .setContentText("实时后台连接运行中")
             .setOngoing(true)
             .setSilent(true)
@@ -204,7 +204,7 @@ class PushForegroundService : Service() {
                     val readAt = if (json.isNull("readAt")) 0L else json.optLong("readAt", 0L)
                     if (readAt > 0L) return
 
-                    val title = json.optString("title", "个人助理")
+                    val title = json.optString("title", "Clio")
                     val body = json.optString("body", "")
                     val threadId = json.optString("threadId", "main")
                     val jobId = if (json.isNull("jobId")) null else json.optString("jobId", "")

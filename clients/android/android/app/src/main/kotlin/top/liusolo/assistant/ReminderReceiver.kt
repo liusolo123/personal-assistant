@@ -13,7 +13,7 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val jobId = intent.getStringExtra(EXTRA_JOB_ID) ?: return
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "定时提醒"
-        val body = intent.getStringExtra(EXTRA_BODY) ?: "到时间了，打开个人助理查看。"
+        val body = intent.getStringExtra(EXTRA_BODY) ?: "到时间了，打开 Clio 查看。"
         val threadId = intent.getStringExtra(EXTRA_THREAD_ID) ?: "main"
         val scheduledAt = intent.getLongExtra(EXTRA_SCHEDULED_AT, System.currentTimeMillis())
 

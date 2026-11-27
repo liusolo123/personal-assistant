@@ -119,20 +119,61 @@ export function Sidebar({
 	return (
 		<nav id="thread-panel" aria-label="会话列表" hidden={!open}>
 			<div className="panel-brand">
-				<svg
-					aria-hidden="true"
-					className="topbar-mark"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					strokeWidth="1.7"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-				>
-					<path d="M3 5.5h13v9H9l-3 3v-3H3z" />
-					<path d="M11 18h5l2.5 2.5V18H21V9.5h-2" />
+				<svg aria-hidden="true" className="topbar-mark" viewBox="0 0 256 256">
+					<defs>
+						<mask id="clio-sidebar-c" maskUnits="userSpaceOnUse" x="-100" y="-100" width="200" height="200">
+							<rect x="-100" y="-100" width="200" height="200" fill="#FFFFFF" />
+							<g transform="rotate(-28)">
+								<path
+									d="M 68 0 A 68 21 0 0 1 -68 0"
+									fill="none"
+									stroke="#000000"
+									strokeWidth="15"
+									strokeLinecap="round"
+								/>
+							</g>
+							<circle cx="52" cy="-28" r="15" fill="#000000" />
+						</mask>
+						<mask id="clio-sidebar-o" maskUnits="userSpaceOnUse" x="-100" y="-100" width="200" height="200">
+							<rect x="-100" y="-100" width="200" height="200" fill="#FFFFFF" />
+							<circle cx="52" cy="-28" r="15" fill="#000000" />
+						</mask>
+					</defs>
+					<g transform="translate(128, 130) scale(1.48)">
+						<g mask="url(#clio-sidebar-o)">
+							<g transform="rotate(-28)">
+								<path
+									d="M -68 0 A 68 21 0 0 1 68 0"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="6.5"
+									strokeLinecap="round"
+								/>
+							</g>
+						</g>
+						<path
+							d="M 29.44 32.70 A 44 44 0 1 1 29.44 -32.70 L 16.06 -17.84 A 24 24 0 1 0 16.06 17.84 Z"
+							fill="currentColor"
+							mask="url(#clio-sidebar-c)"
+						/>
+						<g mask="url(#clio-sidebar-o)">
+							<g transform="rotate(-28)">
+								<path
+									d="M 68 0 A 68 21 0 0 1 -68 0"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="6.5"
+									strokeLinecap="round"
+								/>
+							</g>
+						</g>
+						<path
+							d="M 52 -41.5 Q 52 -30.2 65.5 -28 Q 52 -25.8 52 -14.5 Q 52 -25.8 38.5 -28 Q 52 -30.2 52 -41.5 Z"
+							fill="currentColor"
+						/>
+					</g>
 				</svg>
-				<span>个人助理</span>
+				<span>Clio</span>
 				<button
 					ref={panelCloseRef}
 					id="thread-panel-close"

@@ -100,11 +100,11 @@ export function App() {
 
 	// Sync document title
 	useEffect(() => {
-		if (view === "goals") document.title = "目标与追踪 | 个人助理";
-		else if (view === "tasks") document.title = "定时任务 | 个人助理";
-		else if (view === "memory") document.title = "长期记忆 | 个人助理";
-		else if (view === "admin") document.title = "管理后台 | 个人助理";
-		else document.title = `${chatState.currentTitle} | 个人助理`;
+		if (view === "goals") document.title = "目标与追踪 | Clio";
+		else if (view === "tasks") document.title = "定时任务 | Clio";
+		else if (view === "memory") document.title = "长期记忆 | Clio";
+		else if (view === "admin") document.title = "管理后台 | Clio";
+		else document.title = `${chatState.currentTitle} | Clio`;
 	}, [view, chatState.currentTitle]);
 
 	// Load initial unread notification summary

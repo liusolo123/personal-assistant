@@ -89,7 +89,7 @@ class _PersonalAssistantAppState extends State<PersonalAssistantApp> {
       child: Consumer<SettingsState>(
         builder: (context, settings, _) {
           return MaterialApp.router(
-            title: '个人助理',
+            title: 'Clio',
             debugShowCheckedModeBanner: false,
             theme: AppTheme.light(),
             darkTheme: AppTheme.dark(),

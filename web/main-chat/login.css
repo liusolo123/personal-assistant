@@ -78,9 +78,9 @@ header {
 }
 
 .mark {
-	width: 34px;
-	height: 34px;
-	color: var(--accent);
+	width: 48px;
+	height: 48px;
+	color: var(--ink);
 }
 
 h1 {

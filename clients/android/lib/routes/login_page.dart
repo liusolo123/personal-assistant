@@ -7,6 +7,7 @@ import '../common/app_theme.dart';
 import '../common/device_name.dart';
 import '../states/auth_state.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/clio_mark.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({
@@ -131,16 +132,16 @@ class _LoginPageState extends State<LoginPage> {
                         Row(
                           children: [
                             Container(
-                              width: 40,
-                              height: 40,
+                              width: 42,
+                              height: 42,
                               decoration: BoxDecoration(
-                                color: p.tint,
+                                color: p.ink,
                                 borderRadius: BorderRadius.circular(12),
                               ),
-                              child: Icon(
-                                Icons.assistant_outlined,
-                                color: p.focus,
-                                size: 22,
+                              alignment: Alignment.center,
+                              child: ClioMark(
+                                size: 30,
+                                color: p.paper,
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -149,7 +150,7 @@ class _LoginPageState extends State<LoginPage> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    '个人助理',
+                                    'Clio',
                                     style: TextStyle(
                                       color: p.ink,
                                       fontSize: 20,

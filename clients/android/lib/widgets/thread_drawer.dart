@@ -8,6 +8,7 @@ import '../common/sse_client.dart';
 import '../models/thread_models.dart';
 import '../states/auth_state.dart';
 import '../states/directory_state.dart';
+import 'clio_mark.dart';
 
 class ThreadDrawer extends StatefulWidget {
   const ThreadDrawer({
@@ -178,13 +179,13 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
                     width: 34,
                     height: 34,
                     decoration: BoxDecoration(
-                      color: p.tint,
+                      color: p.ink,
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: Icon(
-                      Icons.assistant_outlined,
-                      size: 19,
-                      color: p.focus,
+                    alignment: Alignment.center,
+                    child: ClioMark(
+                      size: 24,
+                      color: p.paper,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -193,7 +194,7 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          auth.session?.username ?? '个人助理',
+                          auth.session?.username ?? 'Clio',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

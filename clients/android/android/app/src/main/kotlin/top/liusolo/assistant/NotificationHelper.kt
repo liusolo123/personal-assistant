@@ -45,7 +45,7 @@ object NotificationHelper {
             "后台实时连接",
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "保持与个人助理服务端的低功耗长连接"
+            description = "保持与 Clio 服务端的低功耗长连接"
             setShowBadge(false)
             enableLights(false)
             enableVibration(false)
@@ -214,8 +214,8 @@ object NotificationHelper {
         )
 
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title.ifBlank { "个人助理" })
+            .setSmallIcon(R.drawable.ic_stat_clio)
+            .setContentTitle(title.ifBlank { "Clio" })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pendingIntent)

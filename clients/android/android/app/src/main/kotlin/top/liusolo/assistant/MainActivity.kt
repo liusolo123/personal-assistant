@@ -244,7 +244,7 @@ class MainActivity : FlutterActivity() {
                     "com.miui.powerkeeper.ui.HiddenAppsConfigActivity",
                 )
                 putExtra("package_name", packageName)
-                putExtra("package_label", "个人助理")
+                putExtra("package_label", "Clio")
             },
             // Standard Android request ignore battery optimizations
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
