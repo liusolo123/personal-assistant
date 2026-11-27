@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { AdminModelStore } from "../src/main-thread/admin-model-store.ts";
 import { listenMainThread } from "../src/main-thread/http.ts";
@@ -231,6 +232,199 @@ test("admin console enforces assistant-only access, bootstraps initial model, ma
 		conflict.affectedUsers?.map((u) => u.username),
 		["lxy"],
 	);
+});
+
+test("disabling models or providers purges stale user_allowed_models and never blocks assigning new custom models", async (t) => {
+	const fake = await startFakeLlm(t);
+	const app = await startSharedApp(t);
+	const assistant = await app.session("assistant", adminPass);
+
+	// Create two providers and two models, assign both to assistant.
+	for (const id of ["prov-a", "prov-b"]) {
+		assert.equal(
+			(
+				await assistant.request(
+					"/api/admin/providers",
+					json({
+						id,
+						kind: "custom",
+						name: id,
+						api: "openai-completions",
+						baseUrl: fake.baseUrl,
+						apiKey: `${id}-key-1234`,
+						enabled: true,
+						confirmPassword: adminPass,
+					}),
+				)
+			).status,
+			200,
+		);
+		assert.equal(
+			(
+				await assistant.request(
+					"/api/admin/models",
+					json({
+						providerId: id,
+						modelId: "m1",
+						displayName: `${id} M1`,
+						supportsImages: false,
+						reasoning: false,
+						supportedThinkingLevels: ["off"],
+						defaultThinkingLevel: "off",
+						contextWindow: 64000,
+						maxTokens: 4096,
+						enabled: true,
+						sortOrder: 1,
+					}),
+				)
+			).status,
+			200,
+		);
+	}
+	assert.equal(
+		(
+			await assistant.request(
+				"/api/admin/users/assistant/models",
+				json({
+					allowedModelKeys: ["prov-a/m1", "prov-b/m1"],
+					defaultModelKey: "prov-b/m1",
+				}),
+			)
+		).status,
+		200,
+	);
+
+	// Disable prov-a/m1 (not default). overview() must drop it from assistant's allowedModelKeys.
+	assert.equal(
+		(
+			await assistant.request(
+				"/api/admin/models",
+				json({
+					providerId: "prov-a",
+					modelId: "m1",
+					displayName: "prov-a M1",
+					supportsImages: false,
+					reasoning: false,
+					supportedThinkingLevels: ["off"],
+					defaultThinkingLevel: "off",
+					contextWindow: 64000,
+					maxTokens: 4096,
+					enabled: false,
+					sortOrder: 1,
+				}),
+			)
+		).status,
+		200,
+	);
+
+	// Add a new custom provider + model, then assign it alongside the remaining enabled model.
+	assert.equal(
+		(
+			await assistant.request(
+				"/api/admin/providers",
+				json({
+					id: "baidu",
+					kind: "custom",
+					name: "Baidu",
+					api: "openai-completions",
+					baseUrl: fake.baseUrl,
+					apiKey: "baidu-key-1234",
+					enabled: true,
+					confirmPassword: adminPass,
+				}),
+			)
+		).status,
+		200,
+	);
+	assert.equal(
+		(
+			await assistant.request(
+				"/api/admin/models",
+				json({
+					providerId: "baidu",
+					modelId: "custom-flash",
+					displayName: "Custom Flash",
+					supportsImages: false,
+					reasoning: false,
+					supportedThinkingLevels: ["off"],
+					defaultThinkingLevel: "off",
+					contextWindow: 128000,
+					maxTokens: 8192,
+					enabled: true,
+					sortOrder: 2,
+				}),
+			)
+		).status,
+		200,
+	);
+
+	const afterDisable = (await (await assistant.request("/api/admin/overview")).json()) as {
+		users: Array<{ username: string; allowedModelKeys: string[]; defaultModelKey: string | null }>;
+	};
+	const assistantOverview = afterDisable.users.find((u) => u.username === "assistant");
+	assert.deepEqual(assistantOverview?.allowedModelKeys, ["prov-b/m1"]);
+
+	// Saving the overview's allowedModelKeys + newly added custom model succeeds and propagates to /api/models.
+	const saveRes = await assistant.request(
+		"/api/admin/users/assistant/models",
+		json({
+			allowedModelKeys: [...(assistantOverview?.allowedModelKeys ?? []), "baidu/custom-flash"],
+			defaultModelKey: assistantOverview?.defaultModelKey ?? "prov-b/m1",
+		}),
+	);
+	assert.equal(saveRes.status, 200);
+	const publicModels = (await (await assistant.request("/api/models")).json()) as {
+		models: Array<{ modelKey: string }>;
+	};
+	assert.deepEqual(
+		publicModels.models.map((m) => m.modelKey),
+		["prov-b/m1", "baidu/custom-flash"],
+	);
+
+	// Legacy DB with pre-existing stale disabled row in user_allowed_models is also filtered in overview().
+	const root = await mkdtemp(join(tmpdir(), "pa-admin-stale-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const dbPath = join(root, "admin.db");
+	const store = new AdminModelStore(dbPath);
+	t.after(() => store.close());
+	assert.equal(
+		store.upsertProvider({
+			id: "p1",
+			kind: "custom",
+			builtinProviderId: null,
+			name: "P1",
+			api: "openai-completions",
+			baseUrl: fake.baseUrl,
+			apiKey: "k1",
+			enabled: true,
+		}).kind,
+		"saved",
+	);
+	for (const modelId of ["enabled-m", "disabled-m"]) {
+		assert.equal(
+			store.upsertModel({
+				providerId: "p1",
+				modelId,
+				displayName: modelId,
+				api: "openai-completions",
+				supportsImages: false,
+				reasoning: false,
+				supportedThinkingLevels: ["off"],
+				defaultThinkingLevel: "off",
+				contextWindow: 64000,
+				maxTokens: 4096,
+				enabled: true,
+				sortOrder: 1,
+			}).kind,
+			"saved",
+		);
+	}
+	assert.equal(store.setUserModels("assistant", ["p1/enabled-m", "p1/disabled-m"], "p1/enabled-m").kind, "saved");
+	// Simulate pre-fix state: model disabled without deleting from user_allowed_models.
+	const rawDb = new DatabaseSync(dbPath);
+	rawDb.prepare("UPDATE catalog_models SET enabled = 0 WHERE model_key = ?").run("p1/disabled-m");
+	rawDb.close();
+	assert.deepEqual(store.overview().users.find((u) => u.username === "assistant")?.allowedModelKeys, ["p1/enabled-m"]);
 });
 
 test("per-thread model & thinking persistence, in-flight snapshot preservation, fallback, vision guard, and account control", async (t) => {

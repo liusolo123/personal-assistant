@@ -93,22 +93,30 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 		assistant: { allowedModelKeys: [], defaultModelKey: null },
 		lxy: { allowedModelKeys: [], defaultModelKey: null },
 	});
+	const [userStatus, setUserStatus] = useState<
+		Record<"assistant" | "lxy", { tone: "ok" | "error"; text: string } | null>
+	>({
+		assistant: null,
+		lxy: null,
+	});
 
 	const providerDialogRef = useRef<HTMLDialogElement>(null);
 	const modelDialogRef = useRef<HTMLDialogElement>(null);
 	const accountDialogRef = useRef<HTMLDialogElement>(null);
 	const conflictDialogRef = useRef<HTMLDialogElement>(null);
 
-	const syncUserDrafts = useCallback((users: AdminUserPolicyView[]) => {
+	const syncUserDrafts = useCallback((users: AdminUserPolicyView[], activeKeys: ReadonlySet<string>) => {
 		const next: Record<"assistant" | "lxy", { allowedModelKeys: string[]; defaultModelKey: string | null }> = {
 			assistant: { allowedModelKeys: [], defaultModelKey: null },
 			lxy: { allowedModelKeys: [], defaultModelKey: null },
 		};
 		for (const user of users) {
-			next[user.username] = {
-				allowedModelKeys: [...user.allowedModelKeys],
-				defaultModelKey: user.defaultModelKey,
-			};
+			const allowedModelKeys = user.allowedModelKeys.filter((key) => activeKeys.has(key));
+			const defaultModelKey =
+				user.defaultModelKey && allowedModelKeys.includes(user.defaultModelKey)
+					? user.defaultModelKey
+					: (allowedModelKeys[0] ?? null);
+			next[user.username] = { allowedModelKeys, defaultModelKey };
 		}
 		setUserDrafts(next);
 	}, []);
@@ -127,7 +135,7 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 				return;
 			}
 			setOverview(res.data);
-			syncUserDrafts(res.data.users);
+			syncUserDrafts(res.data.users, activeModelKeySet(res.data.providers, res.data.models));
 		} catch (error) {
 			setLoadError(error instanceof Error ? error.message : "无法加载管理后台配置。");
 		} finally {
@@ -162,9 +170,11 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 	}, [overview]);
 
 	function applyOverviewUpdate(data: Partial<AdminOverviewResponse>) {
+		const nextProviders = data.providers ?? overview?.providers ?? [];
+		const nextModels = data.models ?? overview?.models ?? [];
 		setOverview((prev) => {
 			if (!prev) return prev;
-			const next: AdminOverviewResponse = {
+			return {
 				...prev,
 				...(data.providers ? { providers: data.providers } : {}),
 				...(data.models ? { models: data.models } : {}),
@@ -172,9 +182,10 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 				...(data.accounts ? { accounts: data.accounts } : {}),
 				...(data.syncStatus ? { syncStatus: data.syncStatus } : {}),
 			};
-			if (data.users) syncUserDrafts(data.users);
-			return next;
 		});
+		if (data.users) {
+			syncUserDrafts(data.users, activeModelKeySet(nextProviders, nextModels));
+		}
 	}
 
 	function openConflictResolution(
@@ -537,22 +548,36 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 
 	async function saveUserModels(username: "assistant" | "lxy") {
 		const draft = userDrafts[username];
+		const activeKeys = new Set(activeCatalogModels.map((item) => item.modelKey));
+		const allowedModelKeys = draft.allowedModelKeys.filter((key) => activeKeys.has(key));
+		const defaultModelKey =
+			allowedModelKeys.length === 0
+				? null
+				: draft.defaultModelKey && allowedModelKeys.includes(draft.defaultModelKey)
+					? draft.defaultModelKey
+					: allowedModelKeys[0];
 		setBusyKey(`user-models:${username}`);
 		setBanner(null);
+		setUserStatus((prev) => ({ ...prev, [username]: null }));
 		try {
 			const res = await apiRequest<Partial<AdminOverviewResponse> & { error?: string }>(
 				`/api/admin/users/${username}/models`,
-				{
-					allowedModelKeys: draft.allowedModelKeys,
-					defaultModelKey: draft.allowedModelKeys.length ? draft.defaultModelKey : null,
-				},
+				{ allowedModelKeys, defaultModelKey },
 			);
 			if (!res.ok) {
-				setBanner({ tone: "error", text: res.data.error ?? "保存用户模型策略失败。" });
+				const text = res.data.error ?? "保存用户模型策略失败。";
+				setBanner({ tone: "error", text });
+				setUserStatus((prev) => ({ ...prev, [username]: { tone: "error", text } }));
 				return;
 			}
 			applyOverviewUpdate(res.data);
-			setBanner({ tone: "ok", text: `已更新 ${username} 的可用模型并热下发生效。` });
+			const text = `已更新 ${username} 的可用模型并热下发生效。`;
+			setBanner({ tone: "ok", text });
+			setUserStatus((prev) => ({ ...prev, [username]: { tone: "ok", text } }));
+		} catch (error) {
+			const text = error instanceof Error ? error.message : "保存用户模型策略失败。";
+			setBanner({ tone: "error", text });
+			setUserStatus((prev) => ({ ...prev, [username]: { tone: "error", text } }));
 		} finally {
 			setBusyKey(null);
 		}
@@ -829,6 +854,7 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 							<div className="admin-user-grid">
 								{overview.users.map((user) => {
 									const draft = userDrafts[user.username];
+									const status = userStatus[user.username];
 									const allowedSet = new Set(draft.allowedModelKeys);
 									const candidateDefaults = activeCatalogModels.filter((item) =>
 										allowedSet.has(item.modelKey),
@@ -838,7 +864,7 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 											<div className="admin-card-head">
 												<div>
 													<strong>{user.username}</strong>
-													<p className="admin-meta-line">已授权 {draft.allowedModelKeys.length} 个模型</p>
+													<p className="admin-meta-line">已授权 {candidateDefaults.length} 个模型</p>
 												</div>
 												<button
 													type="button"
@@ -849,6 +875,12 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 													保存分配
 												</button>
 											</div>
+
+											{status && (
+												<output className="admin-banner" data-tone={status.tone}>
+													{status.text}
+												</output>
+											)}
 
 											<div className="admin-check-list">
 												<span className="admin-field-label">可用模型</span>
@@ -871,6 +903,7 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 																		)
 																			? draft.defaultModelKey
 																			: (nextAllowed[0] ?? null);
+																		setUserStatus((prev) => ({ ...prev, [user.username]: null }));
 																		setUserDrafts((prev) => ({
 																			...prev,
 																			[user.username]: {
@@ -895,15 +928,16 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 													id={`default-model-${user.username}`}
 													value={draft.defaultModelKey ?? ""}
 													disabled={candidateDefaults.length === 0}
-													onChange={(event) =>
+													onChange={(event) => {
+														setUserStatus((prev) => ({ ...prev, [user.username]: null }));
 														setUserDrafts((prev) => ({
 															...prev,
 															[user.username]: {
 																...draft,
 																defaultModelKey: event.target.value || null,
 															},
-														}))
-													}
+														}));
+													}}
 												>
 													{candidateDefaults.length === 0 ? (
 														<option value="">暂无可用模型</option>
@@ -1535,6 +1569,11 @@ export function AdminApp({ isAdmin }: { isAdmin: boolean }) {
 			</dialog>
 		</div>
 	);
+}
+
+function activeModelKeySet(providers: readonly AdminProviderView[], models: readonly AdminModelView[]): Set<string> {
+	const enabledProviders = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
+	return new Set(models.filter((m) => m.enabled && enabledProviders.has(m.providerId)).map((m) => m.modelKey));
 }
 
 function syncDialog(el: HTMLDialogElement | null, open: boolean): void {

@@ -323,12 +323,17 @@ export class AdminModelStore {
 			updatedAt: row.updatedAt,
 		}));
 		const models = this.#modelRows().map((row) => toAdminModelView(row));
+		const activeKeys = new Set(this.#enabledActiveModelKeys());
 		const users = managedUsers.map((username) => {
 			const policy = this.#userPolicyRow(username);
-			const allowedModelKeys = this.#userAllowedKeys(username);
+			const allowedModelKeys = this.#userAllowedKeys(username).filter((key) => activeKeys.has(key));
+			const defaultModelKey =
+				policy?.defaultModelKey && allowedModelKeys.includes(policy.defaultModelKey)
+					? policy.defaultModelKey
+					: null;
 			return {
 				username,
-				defaultModelKey: policy?.defaultModelKey ?? null,
+				defaultModelKey,
 				allowedModelKeys,
 			};
 		});
@@ -394,8 +399,15 @@ export class AdminModelStore {
 						now,
 					);
 			}
-			if (existing && !input.enabled && input.replacementDefaults) {
-				this.#applyReplacementDefaults(input.replacementDefaults, now);
+			if (existing && !input.enabled) {
+				if (input.replacementDefaults) {
+					this.#applyReplacementDefaults(input.replacementDefaults, now);
+				}
+				this.#db
+					.prepare(
+						"DELETE FROM user_allowed_models WHERE model_key IN (SELECT model_key FROM catalog_models WHERE provider_id = ?)",
+					)
+					.run(input.id);
 			}
 			this.#markInitializedAndBump(now);
 			this.#db.exec("COMMIT");
@@ -510,8 +522,11 @@ export class AdminModelStore {
 						input.sortOrder,
 					);
 			}
-			if (existing && !input.enabled && input.replacementDefaults) {
-				this.#applyReplacementDefaults(input.replacementDefaults, now);
+			if (existing && !input.enabled) {
+				if (input.replacementDefaults) {
+					this.#applyReplacementDefaults(input.replacementDefaults, now);
+				}
+				this.#db.prepare("DELETE FROM user_allowed_models WHERE model_key = ?").run(modelKey);
 			}
 			this.#markInitializedAndBump(now);
 			this.#db.exec("COMMIT");
