@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -8,7 +9,9 @@ import '../common/app_theme.dart';
 import '../common/native_bridge.dart';
 import '../common/push_service.dart';
 import '../models/device_info.dart';
+import '../models/thread_models.dart';
 import '../states/auth_state.dart';
+import '../states/directory_state.dart';
 import '../states/settings_state.dart';
 import '../widgets/app_banner.dart';
 import '../widgets/device_tile.dart';
@@ -26,6 +29,8 @@ class _SettingsPageState extends State<SettingsPage>
   bool _loadingDevices = true;
   String? _devicesError;
   final Set<String> _revokingIds = <String>{};
+  final Set<String> _restoringThreadIds = <String>{};
+  bool _archivedExpanded = false;
   bool _loggingOut = false;
   bool _syncingAlarms = false;
   PermissionStatus _permissions = const PermissionStatus();
@@ -224,13 +229,39 @@ class _SettingsPageState extends State<SettingsPage>
     }
   }
 
+  Future<void> _restoreArchivedThread(ThreadRow thread) async {
+    if (_restoringThreadIds.contains(thread.id)) return;
+    setState(() {
+      _restoringThreadIds.add(thread.id);
+    });
+    try {
+      await context.read<DirectoryState>().restoreThread(thread.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已恢复「${thread.title}」到侧栏')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _restoringThreadIds.remove(thread.id);
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = AppTheme.paletteOf(context);
     final auth = context.watch<AuthState>();
+    final directory = context.watch<DirectoryState>();
     final settings = context.watch<SettingsState>();
     final bridge = context.read<NativeBridge>();
     final session = auth.session;
+    final archivedThreads = directory.archivedThreads;
 
     return Scaffold(
       appBar: AppBar(
@@ -285,6 +316,158 @@ class _SettingsPageState extends State<SettingsPage>
                         },
                       ),
                     ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    InkWell(
+                      key: const Key('archived_threads_toggle'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
+                        setState(() {
+                          _archivedExpanded = !_archivedExpanded;
+                        });
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          children: [
+                            Text(
+                              '已归档会话',
+                              style: TextStyle(
+                                color: p.ink,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.tint,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '${archivedThreads.length}',
+                                style: TextStyle(
+                                  color: p.focus,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const Spacer(),
+                            Text(
+                              _archivedExpanded ? '收起' : '展开',
+                              style: TextStyle(
+                                color: p.action,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '归档的旁聊不再显示在侧栏列表中，可在此处随时查看记录或恢复至侧栏。',
+                      style: TextStyle(
+                        color: p.muted,
+                        fontSize: 12.5,
+                        height: 1.45,
+                      ),
+                    ),
+                    if (_archivedExpanded) ...[
+                      const SizedBox(height: 10),
+                      if (archivedThreads.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Text(
+                            '暂无已归档会话。',
+                            style: TextStyle(color: p.muted, fontSize: 13.5),
+                          ),
+                        )
+                      else
+                        ListView.separated(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: archivedThreads.length,
+                          separatorBuilder: (_, _) => const Divider(),
+                          itemBuilder: (context, index) {
+                            final thread = archivedThreads[index];
+                            final restoring =
+                                _restoringThreadIds.contains(thread.id);
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      thread.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: p.ink,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  OutlinedButton(
+                                    onPressed: () =>
+                                        context.go('/chat/${thread.id}'),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 32),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                      textStyle: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    child: const Text('查看'),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  FilledButton.tonal(
+                                    onPressed: restoring
+                                        ? null
+                                        : () => _restoreArchivedThread(thread),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: p.tint,
+                                      foregroundColor: p.focus,
+                                      minimumSize: const Size(0, 32),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      textStyle: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    child: Text(restoring ? '恢复中…' : '恢复'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                    ],
                   ],
                 ),
               ),

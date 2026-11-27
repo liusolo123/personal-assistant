@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:go_router/go_router.dart';
@@ -35,10 +36,13 @@ class ChatPage extends StatefulWidget {
   State<ChatPage> createState() => _ChatPageState();
 }
 
-class _ChatPageState extends State<ChatPage> {
+class _ChatPageState extends State<ChatPage>
+    with SingleTickerProviderStateMixin {
   final TextEditingController _inputController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final ImagePicker _imagePicker = ImagePicker();
+  late final AnimationController _drawerController;
+  late final Animation<double> _drawerAnimation;
   StreamSubscription<IncomingSharePayload>? _shareSub;
 
   bool _stickToBottom = true;
@@ -48,15 +52,44 @@ class _ChatPageState extends State<ChatPage> {
   bool _pendingPreserveShareOnSwitch = false;
   String? _pendingShareDraftText;
 
+  bool get _isDrawerOpen => _drawerController.value > 0.5;
+
   @override
   void initState() {
     super.initState();
+    _drawerController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    );
+    _drawerAnimation = CurvedAnimation(
+      parent: _drawerController,
+      curve: const Cubic(0.32, 0.72, 0, 1),
+      reverseCurve: const Cubic(0.32, 0.72, 0, 1),
+    );
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _openThread(widget.threadId);
       _initShareListener();
     });
+  }
+
+  void _openDrawer() {
+    FocusScope.of(context).unfocus();
+    _drawerController.forward();
+  }
+
+  void _closeDrawer() {
+    FocusScope.of(context).unfocus();
+    _drawerController.reverse();
+  }
+
+  void _toggleDrawer() {
+    if (_isDrawerOpen) {
+      _closeDrawer();
+    } else {
+      _openDrawer();
+    }
   }
 
   @override
@@ -84,6 +117,7 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     unawaited(_shareSub?.cancel());
+    _drawerController.dispose();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _inputController.dispose();
@@ -412,75 +446,148 @@ class _ChatPageState extends State<ChatPage> {
     final activeRunningId = chat.activeRunningRequestId;
     final canPromoteBase =
         chat.insertionTarget != null || activeRunningId != null;
+    final safeTop = MediaQuery.paddingOf(context).top;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final drawerWidth = (screenWidth - 66.0).clamp(240.0, 340.0);
+    final openToggleLeft = drawerWidth + (screenWidth - drawerWidth - 40.0) / 2;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Scaffold(
-      resizeToAvoidBottomInset: true,
-      drawer: ThreadDrawer(
-        currentThreadId: widget.threadId,
-        onSelectThread: (nextId) {
-          if (nextId != widget.threadId) {
-            context.go('/chat/$nextId');
-          }
-        },
-      ),
-      appBar: AppBar(
-        leading: Builder(
-          builder: (context) {
-            return IconButton(
-              key: const Key('open_drawer_button'),
-              tooltip: '会话列表',
-              onPressed: () => Scaffold.of(context).openDrawer(),
-              icon: Badge(
-                isLabelVisible: totalUnreadOther > 0,
-                backgroundColor: palette.warning,
-                child: const Icon(Icons.menu),
-              ),
-            );
+    return AnimatedBuilder(
+      animation: _drawerAnimation,
+      builder: (context, child) {
+        final t = _drawerAnimation.value;
+        final drawerVisible = t > 0.001;
+        final isOpen = t > 0.5;
+        final toggleLeft = lerpDouble(14.0, openToggleLeft, t)!;
+
+        return PopScope(
+          canPop: !drawerVisible,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && drawerVisible) {
+              _closeDrawer();
+            }
           },
-        ),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            if (chat.connectionState == SseConnectionState.reconnecting)
-              Text(
-                '网络重连中（当前显示本地缓存）',
-                style: TextStyle(
-                  color: palette.muted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w400,
+          child: Scaffold(
+            backgroundColor: palette.paper,
+            resizeToAvoidBottomInset: true,
+            body: Stack(
+              children: [
+                child!,
+                if (drawerVisible)
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _closeDrawer,
+                      onHorizontalDragUpdate: (details) {
+                        final delta = (details.primaryDelta ?? 0) / drawerWidth;
+                        _drawerController.value =
+                            (_drawerController.value + delta).clamp(0.0, 1.0);
+                      },
+                      onHorizontalDragEnd: (details) {
+                        final vx = details.primaryVelocity ?? 0;
+                        if (vx < -300 || _drawerController.value < 0.5) {
+                          _closeDrawer();
+                        } else {
+                          _openDrawer();
+                        }
+                      },
+                      child: ColoredBox(
+                        color: (isDark
+                                ? Colors.black
+                                : const Color(0xFF0F1724))
+                            .withValues(alpha: (isDark ? 0.60 : 0.42) * t),
+                      ),
+                    ),
+                  ),
+                if (drawerVisible)
+                  Positioned(
+                    top: 0,
+                    bottom: 0,
+                    left: -drawerWidth * (1.0 - t),
+                    width: drawerWidth,
+                    child: GestureDetector(
+                      onHorizontalDragUpdate: (details) {
+                        final delta = (details.primaryDelta ?? 0) / drawerWidth;
+                        _drawerController.value =
+                            (_drawerController.value + delta).clamp(0.0, 1.0);
+                      },
+                      onHorizontalDragEnd: (details) {
+                        final vx = details.primaryVelocity ?? 0;
+                        if (vx < -300 || _drawerController.value < 0.5) {
+                          _closeDrawer();
+                        } else {
+                          _openDrawer();
+                        }
+                      },
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black
+                                  .withValues(alpha: (isDark ? 0.44 : 0.16) * t),
+                              blurRadius: 32,
+                              offset: const Offset(12, 0),
+                            ),
+                          ],
+                        ),
+                        child: ThreadDrawer(
+                          currentThreadId: widget.threadId,
+                          onSelectThread: (nextId) {
+                            if (nextId != widget.threadId) {
+                              context.go('/chat/$nextId');
+                            }
+                          },
+                          onOpenSettings: () {
+                            context.push('/settings');
+                          },
+                          onClose: _closeDrawer,
+                        ),
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  top: safeTop + 10,
+                  left: toggleLeft,
+                  child: _FloatingGlassSurface(
+                    borderRadius: BorderRadius.circular(20),
+                    width: 40,
+                    height: 40,
+                    tooltip: isOpen ? '收起侧栏' : '会话列表',
+                    buttonKey: const Key('open_drawer_button'),
+                    onTap: _toggleDrawer,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      alignment: Alignment.center,
+                      children: [
+                        _SidebarToggleIcon(color: palette.ink),
+                        if (!isOpen && totalUnreadOther > 0)
+                          Positioned(
+                            top: 5,
+                            right: 5,
+                            child: Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: palette.warning,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: palette.paper,
+                                  width: 1.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            key: const Key('open_settings_button'),
-            tooltip: '设置',
-            onPressed: () => context.push('/settings'),
-            icon: const Icon(Icons.settings_outlined),
+              ],
+            ),
           ),
-        ],
-      ),
-      body: Column(
+        );
+      },
+      child: Column(
         children: [
-          if (chat.errorBanner != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-              child: AppBanner(
-                message: chat.errorBanner!,
-                isError: true,
-                trailing: IconButton(
-                  tooltip: '关闭提示',
-                  onPressed: chat.clearError,
-                  icon: Icon(Icons.close, size: 18, color: palette.warning),
-                ),
-              ),
-            ),
           Expanded(
             child: Stack(
               children: [
@@ -489,7 +596,7 @@ class _ChatPageState extends State<ChatPage> {
                 else if (chat.requests.isEmpty)
                   Center(
                     child: Padding(
-                      padding: const EdgeInsets.all(24),
+                      padding: EdgeInsets.fromLTRB(24, safeTop + 64, 24, 24),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -520,7 +627,12 @@ class _ChatPageState extends State<ChatPage> {
                 else
                   ListView.builder(
                     controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 16),
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      safeTop + 64 + (chat.errorBanner != null ? 56 : 0),
+                      14,
+                      16,
+                    ),
                     itemCount: chat.requests.length + (chat.hasMore ? 1 : 0),
                     itemBuilder: (context, index) {
                       if (chat.hasMore && index == 0) {
@@ -580,6 +692,98 @@ class _ChatPageState extends State<ChatPage> {
                         onDeleteOutput: _confirmDeleteOutput,
                       );
                     },
+                  ),
+                Positioned(
+                  top: safeTop + 10,
+                  left: 64,
+                  right: 14,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _FloatingGlassSurface(
+                      borderRadius: BorderRadius.circular(10),
+                      height: 40,
+                      buttonKey: const Key('floating_thread_title'),
+                      tooltip: title,
+                      onTap: () {
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(
+                              content: Text(title),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.ink,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            if (isArchived) ...[
+                              const SizedBox(width: 7),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.tint,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '已归档',
+                                  style: TextStyle(
+                                    color: palette.focus,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (chat.connectionState ==
+                                SseConnectionState.reconnecting) ...[
+                              const SizedBox(width: 7),
+                              Text(
+                                '重连中',
+                                style: TextStyle(
+                                  color: palette.warning,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (chat.errorBanner != null)
+                  Positioned(
+                    top: safeTop + 58,
+                    left: 12,
+                    right: 12,
+                    child: AppBanner(
+                      message: chat.errorBanner!,
+                      isError: true,
+                      trailing: IconButton(
+                        tooltip: '关闭提示',
+                        onPressed: chat.clearError,
+                        icon: Icon(Icons.close, size: 18, color: palette.warning),
+                      ),
+                    ),
                   ),
                 if (!_stickToBottom && chat.requests.isNotEmpty)
                   Positioned(
@@ -648,4 +852,138 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
   }
+}
+
+class _FloatingGlassSurface extends StatelessWidget {
+  const _FloatingGlassSurface({
+    required this.borderRadius,
+    required this.height,
+    required this.child,
+    required this.onTap,
+    this.width,
+    this.tooltip,
+    this.buttonKey,
+  });
+
+  final BorderRadius borderRadius;
+  final double? width;
+  final double height;
+  final Widget child;
+  final VoidCallback onTap;
+  final String? tooltip;
+  final Key? buttonKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppTheme.paletteOf(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final box = Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        boxShadow: isDark
+            ? const [
+                BoxShadow(
+                  color: Color(0x52000000),
+                  blurRadius: 16,
+                  offset: Offset(0, 6),
+                ),
+                BoxShadow(
+                  color: Color(0x38000000),
+                  blurRadius: 28,
+                  spreadRadius: 2,
+                  offset: Offset(0, 9),
+                ),
+              ]
+            : const [
+                BoxShadow(
+                  color: Color(0x14000000),
+                  blurRadius: 16,
+                  offset: Offset(0, 6),
+                ),
+                BoxShadow(
+                  color: Color(0x0D000000),
+                  blurRadius: 28,
+                  spreadRadius: 2,
+                  offset: Offset(0, 9),
+                ),
+              ],
+      ),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          child: Material(
+            color: palette.paper.withValues(alpha: 0.90),
+            child: InkWell(
+              key: buttonKey,
+              borderRadius: borderRadius,
+              onTap: onTap,
+              child: Container(
+                width: width,
+                height: height,
+                decoration: BoxDecoration(
+                  borderRadius: borderRadius,
+                  border: Border.all(
+                    color: palette.line.withValues(alpha: 0.88),
+                  ),
+                ),
+                alignment: width != null ? Alignment.center : null,
+                child: width != null
+                    ? child
+                    : Center(widthFactor: 1, child: child),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (tooltip == null) return box;
+    return Tooltip(message: tooltip!, child: box);
+  }
+}
+
+class _SidebarToggleIcon extends StatelessWidget {
+  const _SidebarToggleIcon({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 18,
+      height: 18,
+      child: CustomPaint(painter: _SidebarTogglePainter(color)),
+    );
+  }
+}
+
+class _SidebarTogglePainter extends CustomPainter {
+  const _SidebarTogglePainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = size.width / 24.0;
+    final sy = size.height / 24.0;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.75 * sx
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(3 * sx, 4 * sy, 18 * sx, 16 * sy),
+      Radius.circular(2 * sx),
+    );
+    canvas.drawRRect(rect, paint);
+    canvas.drawLine(Offset(9 * sx, 4 * sy), Offset(9 * sx, 20 * sy), paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SidebarTogglePainter oldDelegate) =>
+      oldDelegate.color != color;
 }

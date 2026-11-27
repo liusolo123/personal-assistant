@@ -120,6 +120,32 @@ void main() {
           'current': false,
         },
       ];
+      final threads = <Map<String, dynamic>>[
+        {
+          'id': 'main',
+          'title': '主会话',
+          'state': 'active',
+          'updatedAt': 1764203600000,
+        },
+        {
+          'id': 't-run',
+          'title': '11 月跑步复盘',
+          'state': 'active',
+          'updatedAt': 1764203500000,
+        },
+        {
+          'id': 't-vps',
+          'title': 'VPS 内存排查',
+          'state': 'active',
+          'updatedAt': 1764203400000,
+        },
+        {
+          'id': 't-arch',
+          'title': '历史归档旁聊',
+          'state': 'archived',
+          'updatedAt': 1764203000000,
+        },
+      ];
       final messages = <Map<String, dynamic>>[
         {
           'seq': 1,
@@ -167,14 +193,16 @@ void main() {
           return _jsonResponse({'error': '设备未登录或令牌已失效。'}, statusCode: 401);
         }
         if (options.method == 'GET' && options.path == '/api/client/v1/threads') {
-          return _jsonResponse([
-            {
-              'id': 'main',
-              'title': '主会话',
-              'state': 'active',
-              'updatedAt': 1764203600000,
-            },
-          ]);
+          return _jsonResponse(threads);
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/client/v1/threads/t-arch/restore') {
+          for (final t in threads) {
+            if (t['id'] == 't-arch') {
+              t['state'] = 'active';
+            }
+          }
+          return _jsonResponse({'id': 't-arch', 'state': 'active'});
         }
         if (options.method == 'GET' && options.path == '/api/client/v1/models') {
           return _jsonResponse({
@@ -304,9 +332,49 @@ void main() {
       expect(find.text('你好助理'), findsOneWidget);
       expect(find.text('收到你的消息！'), findsOneWidget);
 
-      // Open Settings, switch theme, toggle push/DND, revoke other device, and logout.
-      await tester.tap(find.byKey(const Key('open_settings_button')));
+      // Main chat top-right has no settings button; title pill hugs short text;
+      // floating drawer button shifts right when open.
+      expect(find.byKey(const Key('open_settings_button')), findsNothing);
+      final titlePillSize =
+          tester.getSize(find.byKey(const Key('floating_thread_title')));
+      expect(titlePillSize.width, lessThan(200));
+      final closedTogglePos =
+          tester.getTopLeft(find.byKey(const Key('open_drawer_button')));
+      await tester.tap(find.byKey(const Key('open_drawer_button')));
       await tester.pumpAndSettle();
+      final openTogglePos =
+          tester.getTopLeft(find.byKey(const Key('open_drawer_button')));
+      expect(openTogglePos.dx, greaterThan(closedTogglePos.dx));
+
+      // Archived thread is not shown in the drawer; side threads can be searched by name.
+      expect(find.text('历史归档旁聊'), findsNothing);
+      expect(find.text('11 月跑步复盘'), findsOneWidget);
+      expect(find.text('VPS 内存排查'), findsOneWidget);
+
+      await tester.enterText(
+          find.byKey(const Key('thread_search_input')), '跑步');
+      await tester.pumpAndSettle();
+      expect(find.text('11 月跑步复盘'), findsOneWidget);
+      expect(find.text('VPS 内存排查'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('clear_thread_search_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('VPS 内存排查'), findsOneWidget);
+
+      // Open Settings from drawer bottom-left.
+      await tester.tap(find.byKey(const Key('drawer_settings_button')));
+      await tester.pumpAndSettle();
+
+      // Archived threads card is collapsed by default in Settings, and expands on tap.
+      expect(find.text('已归档会话'), findsOneWidget);
+      expect(find.text('历史归档旁聊'), findsNothing);
+      await tester.tap(find.byKey(const Key('archived_threads_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('历史归档旁聊'), findsOneWidget);
+
+      await tester.tap(find.text('恢复'));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无已归档会话。'), findsOneWidget);
 
       await tester.tap(find.text('深色'));
       await tester.pumpAndSettle();

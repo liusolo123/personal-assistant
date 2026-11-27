@@ -1,4 +1,3 @@
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -15,17 +14,28 @@ class ThreadDrawer extends StatefulWidget {
     super.key,
     required this.currentThreadId,
     required this.onSelectThread,
+    required this.onOpenSettings,
+    required this.onClose,
   });
 
   final String currentThreadId;
   final void Function(String threadId) onSelectThread;
+  final VoidCallback onOpenSettings;
+  final VoidCallback onClose;
 
   @override
   State<ThreadDrawer> createState() => _ThreadDrawerState();
 }
 
 class _ThreadDrawerState extends State<ThreadDrawer> {
-  bool _showArchived = false;
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   Future<void> _showCreateThreadDialog() async {
     final controller = TextEditingController();
@@ -62,7 +72,13 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
     try {
       final newId = await context.read<DirectoryState>().createThread(title);
       if (!mounted) return;
-      Navigator.of(context).pop();
+      if (_searchQuery.isNotEmpty) {
+        _searchController.clear();
+        setState(() {
+          _searchQuery = '';
+        });
+      }
+      widget.onClose();
       widget.onSelectThread(newId);
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -119,19 +135,9 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
       if (widget.currentThreadId == thread.id) {
         widget.onSelectThread('main');
       }
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
-    }
-  }
-
-  Future<void> _restoreThread(ThreadRow thread) async {
-    try {
-      await context.read<DirectoryState>().restoreThread(thread.id);
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      widget.onSelectThread(thread.id);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已归档，可在「设置 → 已归档会话」查看')),
+      );
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -143,7 +149,7 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
     try {
       await context.read<DirectoryState>().confirmThread(thread.id);
       if (!mounted) return;
-      Navigator.of(context).pop();
+      widget.onClose();
       widget.onSelectThread(thread.id);
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -159,218 +165,342 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
     final directory = context.watch<DirectoryState>();
     final activeThreads = directory.activeThreads;
     final proposedThreads = directory.proposedThreads;
-    final archivedThreads = directory.archivedThreads;
     final notifications = directory.notifications;
 
-    return Drawer(
-      backgroundColor: p.sidebar,
-      child: SafeArea(
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 14, 10, 12),
-              decoration: BoxDecoration(
-                color: p.paper,
-                border: Border(bottom: BorderSide(color: p.line)),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: p.ink,
-                      borderRadius: BorderRadius.circular(10),
+    final query = _searchQuery.trim().toLowerCase();
+    final mainThreads = activeThreads.where((t) => t.isMain).toList();
+    final sideThreads = activeThreads.where((t) => !t.isMain).toList();
+    final filteredSideThreads = query.isEmpty
+        ? sideThreads
+        : sideThreads
+            .where((t) => t.title.toLowerCase().contains(query))
+            .toList();
+
+    return Material(
+      color: p.sidebar,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(right: BorderSide(color: p.line)),
+        ),
+        child: SafeArea(
+          child: Column(
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 14, 14, 12),
+                decoration: BoxDecoration(
+                  color: p.paper,
+                  border: Border(bottom: BorderSide(color: p.line)),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: p.ink,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      alignment: Alignment.center,
+                      child: ClioMark(
+                        size: 24,
+                        color: p.paper,
+                      ),
                     ),
-                    alignment: Alignment.center,
-                    child: ClioMark(
-                      size: 24,
-                      color: p.paper,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          auth.session?.username ?? 'Clio',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: p.ink,
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            auth.session?.username ?? 'Clio',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: p.ink,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
-                        Row(
-                          children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: directory.connectionState ==
-                                        SseConnectionState.connected
-                                    ? const Color(0xFF2E9E5B)
-                                    : p.muted,
+                          Row(
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: directory.connectionState ==
+                                          SseConnectionState.connected
+                                      ? const Color(0xFF2E9E5B)
+                                      : p.muted,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              directory.connectionState ==
-                                      SseConnectionState.connected
-                                  ? '实时已连接'
-                                  : directory.connectionState ==
-                                          SseConnectionState.reconnecting
-                                      ? '正在重连…'
-                                      : '离线缓存',
-                              style: TextStyle(color: p.muted, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ],
+                              const SizedBox(width: 5),
+                              Text(
+                                directory.connectionState ==
+                                        SseConnectionState.connected
+                                    ? '实时已连接'
+                                    : directory.connectionState ==
+                                            SseConnectionState.reconnecting
+                                        ? '正在重连…'
+                                        : '离线缓存',
+                                style: TextStyle(color: p.muted, fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    key: const Key('drawer_settings_button'),
-                    tooltip: '设置',
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      context.push('/settings');
-                    },
-                    icon: Icon(Icons.settings_outlined, color: p.muted),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-              child: SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  key: const Key('new_thread_button'),
-                  onPressed: _showCreateThreadDialog,
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建旁聊'),
+                  ],
                 ),
               ),
-            ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                children: [
-                  for (final thread in activeThreads)
-                    _ThreadTile(
-                      thread: thread,
-                      selected: thread.id == widget.currentThreadId,
-                      unreadCount: notifications.unreadFor(thread.id),
-                      onTap: () {
-                        Navigator.of(context).pop();
-                        widget.onSelectThread(thread.id);
-                      },
-                      onRename: thread.isMain
-                          ? null
-                          : () => _showRenameDialog(thread),
-                      onArchive: thread.isMain
-                          ? null
-                          : () => _archiveThread(thread),
-                    ),
-                  if (proposedThreads.isNotEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 14, 10, 6),
-                      child: Text(
-                        '建议新建的旁聊',
-                        style: TextStyle(
-                          color: p.muted,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+              Expanded(
+                child: ListView(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                  children: [
+                    if (query.isEmpty)
+                      for (final thread in mainThreads)
+                        _ThreadTile(
+                          thread: thread,
+                          selected: thread.id == widget.currentThreadId,
+                          unreadCount: notifications.unreadFor(thread.id),
+                          onTap: () {
+                            widget.onClose();
+                            widget.onSelectThread(thread.id);
+                          },
                         ),
-                      ),
-                    ),
-                    for (final thread in proposedThreads)
-                      ListTile(
-                        dense: true,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        title: Text(
-                          thread.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: p.ink, fontSize: 14),
-                        ),
-                        trailing: TextButton(
-                          onPressed: () => _confirmThread(thread),
-                          child: const Text('开启'),
-                        ),
-                      ),
-                  ],
-                  if (archivedThreads.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () {
-                        setState(() {
-                          _showArchived = !_showArchived;
-                        });
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
+                    if (sideThreads.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
                         child: Row(
                           children: [
                             Text(
-                              '已归档（${archivedThreads.length}）',
+                              query.isEmpty ? '旁聊' : '搜索旁聊结果',
                               style: TextStyle(
                                 color: p.muted,
-                                fontSize: 12.5,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                             const Spacer(),
-                            Icon(
-                              _showArchived
-                                  ? Icons.expand_less
-                                  : Icons.expand_more,
-                              size: 18,
-                              color: p.muted,
+                            Text(
+                              query.isEmpty
+                                  ? '${sideThreads.length}'
+                                  : '${filteredSideThreads.length} / ${sideThreads.length}',
+                              style: TextStyle(
+                                color: p.muted,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ],
                         ),
                       ),
-                    ),
-                    if (_showArchived)
-                      for (final thread in archivedThreads)
+                    if (filteredSideThreads.isEmpty && query.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 28,
+                        ),
+                        child: Text(
+                          '未找到包含「${_searchQuery.trim()}」的旁聊',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: p.muted, fontSize: 13),
+                        ),
+                      )
+                    else
+                      for (final thread in filteredSideThreads)
+                        _ThreadTile(
+                          thread: thread,
+                          selected: thread.id == widget.currentThreadId,
+                          unreadCount: notifications.unreadFor(thread.id),
+                          onTap: () {
+                            widget.onClose();
+                            widget.onSelectThread(thread.id);
+                          },
+                          onRename: () => _showRenameDialog(thread),
+                          onArchive: () => _archiveThread(thread),
+                        ),
+                    if (query.isEmpty && proposedThreads.isNotEmpty) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 14, 10, 6),
+                        child: Text(
+                          '建议新建的旁聊',
+                          style: TextStyle(
+                            color: p.muted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      for (final thread in proposedThreads)
                         ListTile(
                           dense: true,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          selected: thread.id == widget.currentThreadId,
-                          selectedTileColor: p.tint,
                           title: Text(
                             thread.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: p.muted, fontSize: 13.5),
+                            style: TextStyle(color: p.ink, fontSize: 14),
                           ),
-                          onTap: () {
-                            Navigator.of(context).pop();
-                            widget.onSelectThread(thread.id);
-                          },
                           trailing: TextButton(
-                            onPressed: () => _restoreThread(thread),
-                            child: const Text('恢复'),
+                            onPressed: () => _confirmThread(thread),
+                            child: const Text('开启'),
                           ),
                         ),
+                    ],
                   ],
-                ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+                decoration: BoxDecoration(
+                  color: p.paper,
+                  border: Border(top: BorderSide(color: p.line)),
+                ),
+                child: Row(
+                  children: [
+                    _FooterIconButton(
+                      key: const Key('drawer_settings_button'),
+                      tooltip: '设置',
+                      icon: Icons.settings_outlined,
+                      onPressed: () {
+                        widget.onClose();
+                        widget.onOpenSettings();
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Container(
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: p.surface,
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(color: p.line),
+                        ),
+                        padding: const EdgeInsets.only(left: 10, right: 4),
+                        child: Row(
+                          children: [
+                            Icon(Icons.search, size: 17, color: p.muted),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: TextField(
+                                key: const Key('thread_search_input'),
+                                controller: _searchController,
+                                onChanged: (value) {
+                                  setState(() {
+                                    _searchQuery = value;
+                                  });
+                                },
+                                style: TextStyle(
+                                  color: p.ink,
+                                  fontSize: 13.5,
+                                ),
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  filled: false,
+                                  hintText: '搜索旁聊…',
+                                  hintStyle: TextStyle(
+                                    color: p.muted,
+                                    fontSize: 13.5,
+                                  ),
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                  contentPadding:
+                                      const EdgeInsets.symmetric(vertical: 8),
+                                ),
+                              ),
+                            ),
+                            if (_searchQuery.isNotEmpty)
+                              SizedBox(
+                                width: 28,
+                                height: 28,
+                                child: IconButton(
+                                  key: const Key('clear_thread_search_button'),
+                                  padding: EdgeInsets.zero,
+                                  tooltip: '清除搜索',
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    setState(() {
+                                      _searchQuery = '';
+                                    });
+                                  },
+                                  icon: Icon(
+                                    Icons.close,
+                                    size: 16,
+                                    color: p.muted,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _FooterIconButton(
+                      key: const Key('new_thread_button'),
+                      tooltip: '新建旁聊',
+                      icon: Icons.add,
+                      highlighted: true,
+                      onPressed: _showCreateThreadDialog,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FooterIconButton extends StatelessWidget {
+  const _FooterIconButton({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.highlighted = false,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.paletteOf(context);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: highlighted ? p.tint : p.surface,
+        borderRadius: BorderRadius.circular(11),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(11),
+          onTap: onPressed,
+          child: Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: highlighted
+                    ? Color.lerp(p.line, p.accent, 0.45)!
+                    : p.line,
               ),
             ),
-          ],
+            alignment: Alignment.center,
+            child: Icon(
+              icon,
+              size: 19,
+              color: highlighted ? p.focus : p.ink,
+            ),
+          ),
         ),
       ),
     );
