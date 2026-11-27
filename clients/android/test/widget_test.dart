@@ -304,14 +304,31 @@ void main() {
       expect(find.text('你好助理'), findsOneWidget);
       expect(find.text('收到你的消息！'), findsOneWidget);
 
-      // Open Settings, switch theme, revoke other device, and logout.
+      // Open Settings, switch theme, toggle push/DND, revoke other device, and logout.
       await tester.tap(find.byKey(const Key('open_settings_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('MacBook Pro'), findsOneWidget);
       await tester.tap(find.text('深色'));
       await tester.pumpAndSettle();
       expect(settingsState.themeMode, ThemeMode.dark);
+
+      // Toggle realtime push and DND switches.
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('dnd_switch')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.byKey(const Key('dnd_switch')));
+      await tester.pumpAndSettle();
+      expect(settingsState.dndEnabled, isTrue);
+
+      await tester.scrollUntilVisible(
+        find.text('MacBook Pro'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('MacBook Pro'), findsOneWidget);
 
       await tester.tap(find.text('吊销'));
       await tester.pumpAndSettle();

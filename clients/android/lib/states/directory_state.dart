@@ -13,6 +13,7 @@ class DirectoryState extends ChangeNotifier {
   DirectoryState({
     required this._authState,
     required this._cache,
+    this.onTasksChanged,
     this.enableSse = true,
   }) {
     _authState.addListener(_onAuthChanged);
@@ -21,6 +22,7 @@ class DirectoryState extends ChangeNotifier {
 
   final AuthState _authState;
   final CacheStore _cache;
+  final VoidCallback? onTasksChanged;
   final bool enableSse;
 
   String? _activeAccountKey;
@@ -152,7 +154,10 @@ class DirectoryState extends ChangeNotifier {
             }
             _notifications = NotificationSummary.fromJson(decoded);
             notifyListeners();
+            onTasksChanged?.call();
           }
+        case 'tasks':
+          onTasksChanged?.call();
         case 'directory':
           if (decoded is List) {
             _threads = decoded

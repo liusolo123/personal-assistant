@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../common/api_client.dart';
 import '../common/app_theme.dart';
+import '../common/native_bridge.dart';
+import '../common/push_service.dart';
 import '../models/device_info.dart';
 import '../states/auth_state.dart';
 import '../states/settings_state.dart';
@@ -16,18 +20,46 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage>
+    with WidgetsBindingObserver {
   List<DeviceInfo> _devices = const [];
   bool _loadingDevices = true;
   String? _devicesError;
   final Set<String> _revokingIds = <String>{};
   bool _loggingOut = false;
+  bool _syncingAlarms = false;
+  PermissionStatus _permissions = const PermissionStatus();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _loadDevices();
+      if (!mounted) return;
+      _loadDevices();
+      _refreshPermissions();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshPermissions();
+    }
+  }
+
+  Future<void> _refreshPermissions() async {
+    final bridge = context.read<NativeBridge>();
+    final status = await bridge.getPermissionStatus();
+    if (!mounted) return;
+    setState(() {
+      _permissions = status;
     });
   }
 
@@ -59,6 +91,44 @@ class _SettingsPageState extends State<SettingsPage> {
         });
       }
     }
+  }
+
+  Future<void> _syncAlarmsNow() async {
+    if (_syncingAlarms) return;
+    final coordinator = context.read<PushServiceCoordinator?>();
+    if (coordinator == null) return;
+    setState(() {
+      _syncingAlarms = true;
+    });
+    try {
+      final count = await coordinator.syncAlarmsSafely();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已同步 $count 条本地精准提醒闹钟')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _syncingAlarms = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _pickDndTime({required bool isStart}) async {
+    final settings = context.read<SettingsState>();
+    final initial = isStart ? settings.dndStartTime : settings.dndEndTime;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: initial,
+      helpText: isStart ? '选择免打扰开始时间' : '选择免打扰结束时间',
+    );
+    if (picked == null || !mounted) return;
+    final minutes = picked.hour * 60 + picked.minute;
+    await settings.setDndWindow(
+      startMinutes: isStart ? minutes : settings.dndStartMinutes,
+      endMinutes: isStart ? settings.dndEndMinutes : minutes,
+    );
   }
 
   Future<void> _confirmAndRevoke(DeviceInfo device) async {
@@ -159,6 +229,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final p = AppTheme.paletteOf(context);
     final auth = context.watch<AuthState>();
     final settings = context.watch<SettingsState>();
+    final bridge = context.read<NativeBridge>();
     final session = auth.session;
 
     return Scaffold(
@@ -166,7 +237,9 @@ class _SettingsPageState extends State<SettingsPage> {
         title: const Text('设置'),
       ),
       body: RefreshIndicator(
-        onRefresh: _loadDevices,
+        onRefresh: () async {
+          await Future.wait([_loadDevices(), _refreshPermissions()]);
+        },
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 48),
           children: [
@@ -211,6 +284,155 @@ class _SettingsPageState extends State<SettingsPage> {
                           }
                         },
                       ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '主动推送与本地闹钟',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    SwitchListTile(
+                      key: const Key('realtime_push_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('实时后台连接'),
+                      subtitle: Text(
+                        '通过低功耗前台服务维持聚合事件流；关闭后常驻通知消失，本地精准闹钟仍有效。',
+                        style: TextStyle(color: p.muted, fontSize: 12.5),
+                      ),
+                      value: settings.realtimePushEnabled,
+                      onChanged: settings.setRealtimePushEnabled,
+                    ),
+                    const Divider(),
+                    SwitchListTile(
+                      key: const Key('dnd_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('免打扰时段'),
+                      subtitle: Text(
+                        '时段内通知静默入栏（不响铃、不横幅弹窗），不丢失消息。',
+                        style: TextStyle(color: p.muted, fontSize: 12.5),
+                      ),
+                      value: settings.dndEnabled,
+                      onChanged: settings.setDndEnabled,
+                    ),
+                    if (settings.dndEnabled) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => _pickDndTime(isStart: true),
+                              icon: const Icon(Icons.bedtime_outlined, size: 16),
+                              label: Text(
+                                '开始 ${SettingsState.formatMinutes(settings.dndStartMinutes)}',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => _pickDndTime(isStart: false),
+                              icon: const Icon(Icons.wb_sunny_outlined, size: 16),
+                              label: Text(
+                                '结束 ${SettingsState.formatMinutes(settings.dndEndMinutes)}',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: _syncingAlarms ? null : _syncAlarmsNow,
+                      icon: _syncingAlarms
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.alarm_on_outlined, size: 18),
+                      label: const Text('立即同步本地精准闹钟'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '小米 HyperOS 与后台权限',
+                            style: TextStyle(
+                              color: p.ink,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '刷新权限状态',
+                          onPressed: _refreshPermissions,
+                          icon: const Icon(Icons.refresh, size: 19),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      '国内无 GMS 环境下，建议开启通知权限、省电策略无限制、自启动与精准闹钟，确保锁屏和杀进程后仍可准点提醒。',
+                      style: TextStyle(
+                        color: p.muted,
+                        fontSize: 12.5,
+                        height: 1.45,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    _PermissionRow(
+                      label: '系统通知权限',
+                      granted: _permissions.notificationsGranted,
+                      actionLabel: _permissions.notificationsGranted ? '设置' : '开启',
+                      onTap: () => unawaited(
+                        bridge.requestNotificationPermission(),
+                      ),
+                    ),
+                    const Divider(),
+                    _PermissionRow(
+                      label: '省电策略（无限制）',
+                      granted: _permissions.ignoringBatteryOptimizations,
+                      actionLabel: '前往设置',
+                      onTap: () => unawaited(bridge.openBatterySettings()),
+                    ),
+                    const Divider(),
+                    _PermissionRow(
+                      label: '自启动管理',
+                      granted: null,
+                      actionLabel: '前往设置',
+                      onTap: () => unawaited(bridge.openAutoStartSettings()),
+                    ),
+                    const Divider(),
+                    _PermissionRow(
+                      label: '闹钟与提醒权限',
+                      granted: _permissions.exactAlarmGranted,
+                      actionLabel: _permissions.exactAlarmGranted ? '已开启' : '前往设置',
+                      onTap: () => unawaited(bridge.openExactAlarmSettings()),
                     ),
                   ],
                 ),
@@ -335,6 +557,54 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _PermissionRow extends StatelessWidget {
+  const _PermissionRow({
+    required this.label,
+    required this.granted,
+    required this.actionLabel,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool? granted;
+  final String actionLabel;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.paletteOf(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          if (granted != null) ...[
+            Icon(
+              granted! ? Icons.check_circle_outline : Icons.warning_amber_rounded,
+              size: 18,
+              color: granted! ? const Color(0xFF2E9E5B) : p.warning,
+            ),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: p.ink,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: onTap,
+            child: Text(actionLabel),
+          ),
+        ],
       ),
     );
   }

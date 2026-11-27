@@ -1,13 +1,22 @@
 package top.liusolo.assistant
 
+import android.Manifest
+import android.app.AlarmManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -21,15 +30,21 @@ class MainActivity : FlutterActivity() {
     private var shareEventSink: EventChannel.EventSink? = null
     private var pendingSharePayload: Map<String, Any?>? = null
 
+    private var notificationEventSink: EventChannel.EventSink? = null
+    private var pendingNotificationThreadId: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NotificationHelper.ensureChannels(this)
         captureShareIntent(intent)
+        captureNotificationIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         captureShareIntent(intent)
+        captureNotificationIntent(intent)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -71,6 +86,72 @@ class MainActivity : FlutterActivity() {
                         pendingSharePayload = null
                         result.success(payload)
                     }
+                    "consumeInitialNotificationThread" -> {
+                        val threadId = pendingNotificationThreadId
+                        pendingNotificationThreadId = null
+                        result.success(threadId)
+                    }
+                    "startPushService" -> {
+                        val serverUrl = call.argument<String>("serverUrl")
+                        val token = call.argument<String>("token")
+                        if (serverUrl.isNullOrBlank() || token.isNullOrBlank()) {
+                            result.error("INVALID_ARGS", "缺少服务地址或设备令牌", null)
+                        } else {
+                            NotificationHelper.savePushCredentials(this, true, serverUrl, token)
+                            PushForegroundService.start(this)
+                            result.success(true)
+                        }
+                    }
+                    "stopPushService" -> {
+                        val clearCredentials = call.argument<Boolean>("clearCredentials") ?: false
+                        if (clearCredentials) {
+                            NotificationHelper.clearPushCredentials(this)
+                        } else {
+                            NotificationHelper.savePushCredentials(this, false, null, null)
+                        }
+                        PushForegroundService.stop(this)
+                        result.success(true)
+                    }
+                    "syncAlarms" -> {
+                        val json = call.argument<String>("alarmsJson") ?: "[]"
+                        ReminderReceiver.syncAlarmsFromJson(this, json)
+                        result.success(true)
+                    }
+                    "cancelAllAlarms" -> {
+                        ReminderReceiver.cancelAllAlarms(this)
+                        NotificationHelper.saveAlarmsJson(this, "[]")
+                        result.success(true)
+                    }
+                    "updateDndConfig" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        val startMinutes = call.argument<Int>("startMinutes") ?: (23 * 60)
+                        val endMinutes = call.argument<Int>("endMinutes") ?: (7 * 60)
+                        NotificationHelper.saveDndConfig(this, enabled, startMinutes, endMinutes)
+                        result.success(true)
+                    }
+                    "getPermissionStatus" -> {
+                        result.success(readPermissionStatus())
+                    }
+                    "requestNotificationPermission" -> {
+                        requestNotificationPermissionIfNeeded()
+                        result.success(true)
+                    }
+                    "openBatterySettings" -> {
+                        openXiaomiOrSystemBatterySettings()
+                        result.success(true)
+                    }
+                    "openAutoStartSettings" -> {
+                        openXiaomiAutoStartSettings()
+                        result.success(true)
+                    }
+                    "openExactAlarmSettings" -> {
+                        openExactAlarmSettings()
+                        result.success(true)
+                    }
+                    "openNotificationSettings" -> {
+                        openNotificationSettings()
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -91,6 +172,158 @@ class MainActivity : FlutterActivity() {
                 }
             }
         )
+
+        EventChannel(messenger, NOTIFICATION_EVENTS_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    notificationEventSink = events
+                    val pending = pendingNotificationThreadId
+                    if (pending != null && events != null) {
+                        pendingNotificationThreadId = null
+                        events.success(pending)
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    notificationEventSink = null
+                }
+            }
+        )
+    }
+
+    private fun readPermissionStatus(): Map<String, Boolean> {
+        val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED &&
+                NotificationManagerCompat.from(this).areNotificationsEnabled()
+        } else {
+            NotificationManagerCompat.from(this).areNotificationsEnabled()
+        }
+
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val exactAlarmGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val ignoringBattery = powerManager.isIgnoringBatteryOptimizations(packageName)
+
+        return mapOf(
+            "notificationsGranted" to notificationsGranted,
+            "exactAlarmGranted" to exactAlarmGranted,
+            "ignoringBatteryOptimizations" to ignoringBattery,
+        )
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    REQ_POST_NOTIFICATIONS,
+                )
+                return
+            }
+        }
+        openNotificationSettings()
+    }
+
+    private fun openXiaomiOrSystemBatterySettings() {
+        val candidates = listOf(
+            // Xiaomi HyperOS / MIUI PowerKeeper per-app battery policy
+            Intent().apply {
+                component = ComponentName(
+                    "com.miui.powerkeeper",
+                    "com.miui.powerkeeper.ui.HiddenAppsConfigActivity",
+                )
+                putExtra("package_name", packageName)
+                putExtra("package_label", "个人助理")
+            },
+            // Standard Android request ignore battery optimizations
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            },
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+        )
+        launchFirstAvailable(candidates)
+    }
+
+    private fun openXiaomiAutoStartSettings() {
+        val candidates = listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity",
+                )
+            },
+            Intent("miui.intent.action.OP_AUTO_START").apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+            },
+        )
+        launchFirstAvailable(candidates)
+    }
+
+    private fun openExactAlarmSettings() {
+        val candidates = mutableListOf<Intent>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            candidates.add(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            )
+        }
+        launchFirstAvailable(candidates)
+    }
+
+    private fun openNotificationSettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            },
+        )
+        launchFirstAvailable(candidates)
+    }
+
+    private fun launchFirstAvailable(candidates: List<Intent>) {
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return
+            } catch (_: Exception) {
+                // Try next fallback intent.
+            }
+        }
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (_: Exception) {
+            // Ignore if settings cannot be opened.
+        }
+    }
+
+    private fun captureNotificationIntent(intent: Intent?) {
+        val threadId = intent?.getStringExtra(NotificationHelper.EXTRA_THREAD_ID)?.trim()
+        if (threadId.isNullOrEmpty()) return
+        intent.removeExtra(NotificationHelper.EXTRA_THREAD_ID)
+
+        val sink = notificationEventSink
+        if (sink != null) {
+            sink.success(threadId)
+        } else {
+            pendingNotificationThreadId = threadId
+        }
     }
 
     private fun openLocalFile(path: String, mimeType: String, result: MethodChannel.Result) {
@@ -261,5 +494,7 @@ class MainActivity : FlutterActivity() {
         private const val DEVICE_CHANNEL = "top.liusolo.assistant/device"
         private const val NATIVE_CHANNEL = "top.liusolo.assistant/native"
         private const val SHARE_EVENTS_CHANNEL = "top.liusolo.assistant/share_events"
+        private const val NOTIFICATION_EVENTS_CHANNEL = "top.liusolo.assistant/notification_events"
+        private const val REQ_POST_NOTIFICATIONS = 2001
     }
 }

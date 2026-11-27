@@ -6,6 +6,7 @@ import '../models/auth_session.dart';
 import '../models/chat_models.dart';
 import '../models/device_info.dart';
 import '../models/thread_models.dart';
+import 'alarm_mirror.dart';
 import 'app_config.dart';
 
 class ApiException implements Exception {
@@ -304,6 +305,21 @@ class ApiClient {
       final data = response.data;
       if (data == null) return const NotificationSummary();
       return NotificationSummary.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<List<ScheduledTaskSummary>> listTasks() async {
+    try {
+      final response =
+          await _dio.get<Map<String, dynamic>>('/api/client/v1/tasks');
+      final rawJobs = response.data?['jobs'];
+      if (rawJobs is! List) return const [];
+      return rawJobs
+          .whereType<Map<String, dynamic>>()
+          .map(ScheduledTaskSummary.fromJson)
+          .toList(growable: false);
     } on DioException catch (e) {
       throw _mapDioException(e);
     }
