@@ -48,6 +48,7 @@ export type Checkpoint = "before-start" | "started" | "reply-written" | "complet
 export const defaultPageLimit = 30;
 export const maxPageLimit = 100;
 export const defaultPageBytes = 128 * 1024;
+export const defaultStreamIdleTimeoutMs = 180_000;
 export type SnapshotOptions = { before?: number; limit?: number; maxBytes?: number };
 
 export type MainEvent =
@@ -72,6 +73,7 @@ type ActiveRequest = {
 	accepting: boolean;
 	goalInput: { requestId: string; text: string; receivedAt: number };
 	readonly requestAbort: AbortController;
+	timedOut?: boolean;
 	search?: { readonly grant: () => boolean; access: SearchAccess | undefined };
 	attachmentTask?: boolean;
 	recordFromAttachment?: ActiveRequest["goalInput"];
@@ -106,6 +108,7 @@ export type ThreadOptions = {
 	searchEnabled?: boolean;
 	search?: SearchClient;
 	modelPolicy?: ModelPolicyManager;
+	streamIdleTimeoutMs?: number;
 };
 
 // Replaces read_web_page receipts with their evidence only in the model request, never in the saved transcript.
@@ -710,18 +713,18 @@ export class MainThread {
 		}
 		let status: "completed" | "interrupted" | "failed";
 		let failure: ReturnType<typeof requestError> | undefined;
-		if (!stopped && result === "settled" && user && final?.stopReason === "stop") {
+		if (!stopped && !active.timedOut && result === "settled" && user && final?.stopReason === "stop") {
 			await this.#options.checkpoint?.("reply-written", requestId);
 			completeTurn(this.#manager, requestId, user.id, final.id);
 			await this.#options.checkpoint?.("completion-written", requestId);
 			status = "completed";
-		} else if (stopped || final?.stopReason === "aborted") {
+		} else if (!active.timedOut && (stopped || final?.stopReason === "aborted")) {
 			status = "interrupted";
 			failure = requestError("stopped");
 		} else {
 			status = "failed";
-			const rawError = error ?? final?.errorMessage;
-			failure = classifyFailure(rawError);
+			const rawError = active.timedOut ? new Error("model stream idle timeout") : (error ?? final?.errorMessage);
+			failure = active.timedOut ? requestError("timeout") : classifyFailure(rawError);
 			console.error(
 				"assistant: request failed",
 				{ threadId: this.#options.threadId ?? "main", requestId, code: failure.code },
@@ -951,6 +954,41 @@ export class MainThread {
 		let initialSeen = false;
 		let handedOff = false;
 		let handoffError: { error: unknown } | undefined;
+		const idleTimeoutMs = this.#options.streamIdleTimeoutMs ?? defaultStreamIdleTimeoutMs;
+		let idleTimer: NodeJS.Timeout | undefined;
+		let activeTools = 0;
+		const clearIdleTimer = () => {
+			if (!idleTimer) return;
+			clearTimeout(idleTimer);
+			idleTimer = undefined;
+		};
+		const armIdleTimer = () => {
+			clearIdleTimer();
+			if (
+				idleTimeoutMs <= 0 ||
+				activeTools > 0 ||
+				active.phase !== "prompting" ||
+				active.timedOut ||
+				active.requestAbort.signal.aborted
+			)
+				return;
+			idleTimer = setTimeout(() => {
+				idleTimer = undefined;
+				if (
+					active.phase !== "prompting" ||
+					activeTools > 0 ||
+					active.timedOut ||
+					active.requestAbort.signal.aborted
+				)
+					return;
+				active.timedOut = true;
+				this.#setActivity(active, null);
+				this.#setAccepting(active, false);
+				active.requestAbort.abort();
+				this.#abortPrompt();
+			}, idleTimeoutMs);
+			idleTimer.unref();
+		};
 		const publishTurn = () =>
 			this.#publish({
 				type: "request",
@@ -959,26 +997,43 @@ export class MainThread {
 		active.publishTurn = publishTurn;
 		const unsubscribe = session.subscribe((event) => {
 			if (event.type === "agent_end") {
+				clearIdleTimer();
 				this.#setActivity(active, null);
 				this.#setAccepting(active, false);
 				session.clearQueue();
 				active.pending.length = 0;
 			}
+			if (event.type === "agent_start" || event.type === "turn_start") armIdleTimer();
 			if (event.type === "agent_start" && initialSeen && active.phase === "prompting")
 				this.#setAccepting(active, true);
 			if (event.type === "tool_execution_start") {
+				activeTools++;
+				clearIdleTimer();
 				this.#setActivity(active, toolActivityLabel(event.toolName));
 			}
 			if (event.type === "tool_execution_end") {
+				activeTools = Math.max(0, activeTools - 1);
 				this.#setActivity(active, null);
+				if (activeTools === 0) armIdleTimer();
 			}
-			if (!isolated && event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-				this.#setActivity(active, null);
-				const { delta } = event.assistantMessageEvent;
-				active.draft += delta;
-				this.#publish({ type: "delta", data: { requestId, text: delta } });
+			if (event.type === "message_update") {
+				armIdleTimer();
+				if (!isolated) {
+					const update = event.assistantMessageEvent;
+					if (update.type === "thinking_start" || update.type === "thinking_delta") {
+						this.#setActivity(active, "正在思考");
+					} else if (update.type === "thinking_end" && active.activity === "正在思考") {
+						this.#setActivity(active, null);
+					} else if (update.type === "text_delta") {
+						this.#setActivity(active, null);
+						const { delta } = update;
+						active.draft += delta;
+						this.#publish({ type: "delta", data: { requestId, text: delta } });
+					}
+				}
 			}
 			if (event.type === "message_end" && event.message.role === "assistant") {
+				armIdleTimer();
 				this.#setActivity(active, null);
 				if (isolated) {
 					const { content, stopReason } = event.message;
@@ -1041,13 +1096,17 @@ export class MainThread {
 				preflightResult: (disposition) => {
 					if (disposition !== "started") return;
 					if (active.phase === "stopping") this.#abortPrompt();
-					else active.phase = "prompting";
+					else {
+						active.phase = "prompting";
+						armIdleTimer();
+					}
 				},
 			});
 		} catch (caught: unknown) {
 			result = "failed";
 			error = caught;
 		} finally {
+			clearIdleTimer();
 			unsubscribe();
 			active.publishTurn = undefined;
 			this.#setActivity(active, null);

@@ -50,6 +50,7 @@ type Options = {
 	now?: () => number;
 	idleTimeoutMs?: number;
 	maxResidentSideThreads?: number;
+	streamIdleTimeoutMs?: number;
 	typst?: TypstConfig;
 	proactive?: {
 		tickIntervalMs?: number;
@@ -414,6 +415,7 @@ export class ThreadDirectory {
 					modelPolicy: this.#models,
 					slots: this.#slots,
 					now: this.#options.now,
+					streamIdleTimeoutMs: this.#options.streamIdleTimeoutMs,
 					onFatal: this.#options.onFatal,
 					agentDir,
 					clearHistory: history.clear,
