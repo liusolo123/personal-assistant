@@ -15,6 +15,7 @@ import '../states/directory_state.dart';
 import '../states/settings_state.dart';
 import '../widgets/app_banner.dart';
 import '../widgets/device_tile.dart';
+import '../widgets/floating_glass_surface.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -262,18 +263,20 @@ class _SettingsPageState extends State<SettingsPage>
     final bridge = context.read<NativeBridge>();
     final session = auth.session;
     final archivedThreads = directory.archivedThreads;
+    final safeTop = MediaQuery.paddingOf(context).top;
+    final bgColor = Theme.of(context).scaffoldBackgroundColor;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('设置'),
-      ),
-      body: RefreshIndicator(
-        onRefresh: () async {
-          await Future.wait([_loadDevices(), _refreshPermissions()]);
-        },
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 48),
-          children: [
+      body: Stack(
+        children: [
+          RefreshIndicator(
+            edgeOffset: safeTop + 68,
+            onRefresh: () async {
+              await Future.wait([_loadDevices(), _refreshPermissions()]);
+            },
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(16, safeTop + 72, 16, 48),
+              children: [
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(18),
@@ -740,6 +743,73 @@ class _SettingsPageState extends State<SettingsPage>
             ),
           ],
         ),
+      ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: safeTop + 68,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.0, 0.72, 1.0],
+                    colors: [
+                      bgColor,
+                      bgColor.withValues(alpha: 0.92),
+                      bgColor.withValues(alpha: 0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: safeTop + 10,
+            left: 14,
+            right: 14,
+            height: 48,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                IgnorePointer(
+                  child: Text(
+                    '设置',
+                    style: TextStyle(
+                      color: p.ink,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FloatingGlassSurface(
+                    borderRadius: BorderRadius.circular(24),
+                    width: 48,
+                    height: 48,
+                    tooltip: '返回',
+                    buttonKey: const Key('settings_back_button'),
+                    onTap: () {
+                      if (context.canPop()) {
+                        context.pop();
+                      } else {
+                        context.go('/chat/main');
+                      }
+                    },
+                    child: Icon(
+                      Icons.arrow_back_rounded,
+                      size: 22,
+                      color: p.ink,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

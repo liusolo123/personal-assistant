@@ -21,6 +21,7 @@ import '../states/chat_state.dart';
 import '../states/directory_state.dart';
 import '../widgets/app_banner.dart';
 import '../widgets/chat_composer.dart';
+import '../widgets/floating_glass_surface.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/thread_drawer.dart';
 
@@ -460,8 +461,8 @@ class _ChatPageState extends State<ChatPage>
         chat.insertionTarget != null || activeRunningId != null;
     final safeTop = MediaQuery.paddingOf(context).top;
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final drawerWidth = (screenWidth - 66.0).clamp(240.0, 340.0);
-    final openToggleLeft = drawerWidth + (screenWidth - drawerWidth - 40.0) / 2;
+    final drawerWidth = (screenWidth - 74.0).clamp(240.0, 340.0);
+    final openToggleLeft = drawerWidth + (screenWidth - drawerWidth - 48.0) / 2;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return AnimatedBuilder(
@@ -560,10 +561,10 @@ class _ChatPageState extends State<ChatPage>
                 Positioned(
                   top: safeTop + 10,
                   left: toggleLeft,
-                  child: _FloatingGlassSurface(
-                    borderRadius: BorderRadius.circular(20),
-                    width: 40,
-                    height: 40,
+                  child: FloatingGlassSurface(
+                    borderRadius: BorderRadius.circular(24),
+                    width: 48,
+                    height: 48,
                     tooltip: isOpen ? '收起侧栏' : '会话列表',
                     buttonKey: const Key('open_drawer_button'),
                     onTap: _toggleDrawer,
@@ -574,8 +575,8 @@ class _ChatPageState extends State<ChatPage>
                         _SidebarToggleIcon(color: palette.ink),
                         if (!isOpen && totalUnreadOther > 0)
                           Positioned(
-                            top: 5,
-                            right: 5,
+                            top: 7,
+                            right: 7,
                             child: Container(
                               width: 8,
                               height: 8,
@@ -608,7 +609,7 @@ class _ChatPageState extends State<ChatPage>
                 else if (chat.requests.isEmpty)
                   Center(
                     child: Padding(
-                      padding: EdgeInsets.fromLTRB(24, safeTop + 64, 24, 24),
+                      padding: EdgeInsets.fromLTRB(24, safeTop + 72, 24, 24),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -641,7 +642,7 @@ class _ChatPageState extends State<ChatPage>
                     controller: _scrollController,
                     padding: EdgeInsets.fromLTRB(
                       14,
-                      safeTop + 64 + (chat.errorBanner != null ? 56 : 0),
+                      safeTop + 72 + (chat.errorBanner != null ? 56 : 0),
                       14,
                       16,
                     ),
@@ -707,13 +708,13 @@ class _ChatPageState extends State<ChatPage>
                   ),
                 Positioned(
                   top: safeTop + 10,
-                  left: 64,
-                  right: showVoiceCallButton ? 64 : 14,
+                  left: 72,
+                  right: showVoiceCallButton ? 72 : 14,
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: _FloatingGlassSurface(
-                      borderRadius: BorderRadius.circular(10),
-                      height: 40,
+                    child: FloatingGlassSurface(
+                      borderRadius: BorderRadius.circular(14),
+                      height: 48,
                       buttonKey: const Key('floating_thread_title'),
                       tooltip: title,
                       onTap: () {
@@ -727,7 +728,7 @@ class _ChatPageState extends State<ChatPage>
                           );
                       },
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -738,7 +739,7 @@ class _ChatPageState extends State<ChatPage>
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: palette.ink,
-                                  fontSize: 15,
+                                  fontSize: 16,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -786,23 +787,23 @@ class _ChatPageState extends State<ChatPage>
                   Positioned(
                     top: safeTop + 10,
                     right: 14,
-                    child: _FloatingGlassSurface(
-                      borderRadius: BorderRadius.circular(20),
-                      width: 40,
-                      height: 40,
+                    child: FloatingGlassSurface(
+                      borderRadius: BorderRadius.circular(24),
+                      width: 48,
+                      height: 48,
                       tooltip: '语音通话',
                       buttonKey: const Key('start_voice_call_button'),
                       onTap: _handleOpenVoiceCall,
                       child: Icon(
                         Icons.call_rounded,
-                        size: 20,
+                        size: 22,
                         color: palette.ink,
                       ),
                     ),
                   ),
                 if (chat.errorBanner != null)
                   Positioned(
-                    top: safeTop + 58,
+                    top: safeTop + 66,
                     left: 12,
                     right: 12,
                     child: AppBanner(
@@ -884,96 +885,6 @@ class _ChatPageState extends State<ChatPage>
   }
 }
 
-class _FloatingGlassSurface extends StatelessWidget {
-  const _FloatingGlassSurface({
-    required this.borderRadius,
-    required this.height,
-    required this.child,
-    required this.onTap,
-    this.width,
-    this.tooltip,
-    this.buttonKey,
-  });
-
-  final BorderRadius borderRadius;
-  final double? width;
-  final double height;
-  final Widget child;
-  final VoidCallback onTap;
-  final String? tooltip;
-  final Key? buttonKey;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppTheme.paletteOf(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final box = Container(
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        boxShadow: isDark
-            ? const [
-                BoxShadow(
-                  color: Color(0x52000000),
-                  blurRadius: 16,
-                  offset: Offset(0, 6),
-                ),
-                BoxShadow(
-                  color: Color(0x38000000),
-                  blurRadius: 28,
-                  spreadRadius: 2,
-                  offset: Offset(0, 9),
-                ),
-              ]
-            : const [
-                BoxShadow(
-                  color: Color(0x14000000),
-                  blurRadius: 16,
-                  offset: Offset(0, 6),
-                ),
-                BoxShadow(
-                  color: Color(0x0D000000),
-                  blurRadius: 28,
-                  spreadRadius: 2,
-                  offset: Offset(0, 9),
-                ),
-              ],
-      ),
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: Material(
-            color: palette.paper.withValues(alpha: 0.90),
-            child: InkWell(
-              key: buttonKey,
-              borderRadius: borderRadius,
-              onTap: onTap,
-              child: Container(
-                width: width,
-                height: height,
-                decoration: BoxDecoration(
-                  borderRadius: borderRadius,
-                  border: Border.all(
-                    color: palette.line.withValues(alpha: 0.88),
-                  ),
-                ),
-                alignment: width != null ? Alignment.center : null,
-                child: width != null
-                    ? child
-                    : Center(widthFactor: 1, child: child),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    if (tooltip == null) return box;
-    return Tooltip(message: tooltip!, child: box);
-  }
-}
-
 class _SidebarToggleIcon extends StatelessWidget {
   const _SidebarToggleIcon({required this.color});
 
@@ -982,8 +893,8 @@ class _SidebarToggleIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 18,
-      height: 18,
+      width: 22,
+      height: 22,
       child: CustomPaint(painter: _SidebarTogglePainter(color)),
     );
   }

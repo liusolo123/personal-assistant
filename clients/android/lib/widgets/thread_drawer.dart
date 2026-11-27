@@ -355,7 +355,7 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
                 ),
               ),
               Container(
-                padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                 decoration: BoxDecoration(
                   color: p.paper,
                   border: Border(top: BorderSide(color: p.line)),
@@ -371,19 +371,19 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
                         widget.onOpenSettings();
                       },
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Container(
-                        height: 38,
+                        height: 46,
                         decoration: BoxDecoration(
                           color: p.surface,
-                          borderRadius: BorderRadius.circular(11),
+                          borderRadius: BorderRadius.circular(14),
                           border: Border.all(color: p.line),
                         ),
                         padding: const EdgeInsets.only(left: 10, right: 4),
                         child: Row(
                           children: [
-                            Icon(Icons.search, size: 17, color: p.muted),
+                            Icon(Icons.search, size: 18, color: p.muted),
                             const SizedBox(width: 6),
                             Expanded(
                               child: TextField(
@@ -396,21 +396,21 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
                                 },
                                 style: TextStyle(
                                   color: p.ink,
-                                  fontSize: 13.5,
+                                  fontSize: 14.5,
                                 ),
                                 decoration: InputDecoration(
                                   isDense: true,
                                   filled: false,
-                                  hintText: '搜索旁聊…',
+                                  hintText: '搜索',
                                   hintStyle: TextStyle(
                                     color: p.muted,
-                                    fontSize: 13.5,
+                                    fontSize: 14.5,
                                   ),
                                   border: InputBorder.none,
                                   enabledBorder: InputBorder.none,
                                   focusedBorder: InputBorder.none,
                                   contentPadding:
-                                      const EdgeInsets.symmetric(vertical: 8),
+                                      const EdgeInsets.symmetric(vertical: 10),
                                 ),
                               ),
                             ),
@@ -439,7 +439,7 @@ class _ThreadDrawerState extends State<ThreadDrawer> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 10),
                     _FooterIconButton(
                       key: const Key('new_thread_button'),
                       tooltip: '新建旁聊',
@@ -479,15 +479,15 @@ class _FooterIconButton extends StatelessWidget {
       message: tooltip,
       child: Material(
         color: highlighted ? p.tint : p.surface,
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(14),
         child: InkWell(
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(14),
           onTap: onPressed,
           child: Container(
-            width: 38,
-            height: 38,
+            width: 56,
+            height: 46,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(
                 color: highlighted
                     ? Color.lerp(p.line, p.accent, 0.45)!
@@ -497,7 +497,7 @@ class _FooterIconButton extends StatelessWidget {
             alignment: Alignment.center,
             child: Icon(
               icon,
-              size: 19,
+              size: 22,
               color: highlighted ? p.focus : p.ink,
             ),
           ),
