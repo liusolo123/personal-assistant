@@ -7,6 +7,7 @@ import '../common/api_client.dart';
 import '../common/cache_db.dart';
 import '../common/sse_client.dart';
 import '../models/thread_models.dart';
+import '../models/voice_models.dart';
 import 'auth_state.dart';
 
 class DirectoryState extends ChangeNotifier {
@@ -34,11 +35,13 @@ class DirectoryState extends ChangeNotifier {
   ];
   PublicModelsState _models = const PublicModelsState();
   NotificationSummary _notifications = const NotificationSummary();
+  VoiceStatus _voiceStatus = const VoiceStatus();
 
   SseConnectionState get connectionState => _connectionState;
   List<ThreadRow> get threads => _threads;
   PublicModelsState get models => _models;
   NotificationSummary get notifications => _notifications;
+  VoiceStatus get voiceStatus => _voiceStatus;
 
   List<ThreadRow> get activeThreads {
     final main = _threads.where((t) => t.isMain).toList();
@@ -86,6 +89,7 @@ class DirectoryState extends ChangeNotifier {
       _threads = const [ThreadRow(id: 'main', title: '主会话', state: 'active')];
       _models = const PublicModelsState();
       _notifications = const NotificationSummary();
+      _voiceStatus = const VoiceStatus();
       _connectionState = SseConnectionState.disconnected;
       notifyListeners();
       return;
@@ -108,8 +112,22 @@ class DirectoryState extends ChangeNotifier {
 
     if (enableSse) {
       _startSse(accountKey);
+      unawaited(refreshVoiceStatus());
     } else {
       await refreshAll();
+    }
+  }
+
+  Future<void> refreshVoiceStatus() async {
+    final accountKey = _activeAccountKey;
+    if (accountKey == null) return;
+    try {
+      final status = await _authState.api.getVoiceStatus();
+      if (_activeAccountKey != accountKey) return;
+      _voiceStatus = status;
+      notifyListeners();
+    } on ApiException {
+      // Ignore transient voice status probe failure.
     }
   }
 
@@ -202,6 +220,7 @@ class DirectoryState extends ChangeNotifier {
       unawaited(_cache.saveThreads(accountKey, _threads));
       unawaited(_cache.saveModels(accountKey, _models));
       notifyListeners();
+      await refreshVoiceStatus();
     } on ApiException {
       // Offline or transient failure: keep cached data visible.
     }

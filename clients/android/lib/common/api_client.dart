@@ -6,6 +6,7 @@ import '../models/auth_session.dart';
 import '../models/chat_models.dart';
 import '../models/device_info.dart';
 import '../models/thread_models.dart';
+import '../models/voice_models.dart';
 import 'alarm_mirror.dart';
 import 'app_config.dart';
 
@@ -182,6 +183,34 @@ class ApiClient {
   Uri buildThreadEventsUri(String threadId) {
     final base = AppConfig.normalizeServerUrl(_serverUrlProvider());
     return Uri.parse('$base${threadBasePath(threadId)}/events');
+  }
+
+  Uri buildVoiceWsUri(String threadId) {
+    final base = Uri.parse(AppConfig.normalizeServerUrl(_serverUrlProvider()));
+    final wsScheme = base.scheme == 'https' ? 'wss' : 'ws';
+    final prefix = base.path.endsWith('/')
+        ? base.path.substring(0, base.path.length - 1)
+        : base.path;
+    return base.replace(
+      scheme: wsScheme,
+      path: '$prefix/api/client/v1/voice',
+      queryParameters: {'threadId': threadId},
+    );
+  }
+
+  Future<VoiceStatus> getVoiceStatus() async {
+    try {
+      final response =
+          await _dio.get<Map<String, dynamic>>('/api/client/v1/voice/status');
+      final data = response.data;
+      if (data == null) return const VoiceStatus();
+      return VoiceStatus.fromJson(data);
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404 || e.response?.statusCode == 503) {
+        return const VoiceStatus();
+      }
+      throw _mapDioException(e);
+    }
   }
 
   Map<String, String> authHeaders() {

@@ -33,11 +33,38 @@ class MainActivity : FlutterActivity() {
     private var notificationEventSink: EventChannel.EventSink? = null
     private var pendingNotificationThreadId: String? = null
 
+    private var voiceAudioEventSink: EventChannel.EventSink? = null
+    private var voiceAudioEngine: VoiceAudioEngine? = null
+    private var pendingRecordPermissionResult: MethodChannel.Result? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NotificationHelper.ensureChannels(this)
         captureShareIntent(intent)
         captureNotificationIntent(intent)
+    }
+
+    override fun onDestroy() {
+        voiceAudioEngine?.stop()
+        voiceAudioEngine = null
+        pendingRecordPermissionResult?.success(false)
+        pendingRecordPermissionResult = null
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (requestCode == REQ_RECORD_AUDIO) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingRecordPermissionResult?.success(granted)
+            pendingRecordPermissionResult = null
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -186,6 +213,93 @@ class MainActivity : FlutterActivity() {
 
                 override fun onCancel(arguments: Any?) {
                     notificationEventSink = null
+                }
+            }
+        )
+
+        val audioEngine = VoiceAudioEngine(this) { payload ->
+            voiceAudioEventSink?.success(payload)
+        }
+        voiceAudioEngine = audioEngine
+
+        MethodChannel(messenger, VOICE_AUDIO_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasRecordPermission" -> {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        result.success(granted)
+                    }
+                    "requestRecordPermission" -> {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            result.success(true)
+                        } else {
+                            pendingRecordPermissionResult?.success(false)
+                            pendingRecordPermissionResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.RECORD_AUDIO),
+                                REQ_RECORD_AUDIO,
+                            )
+                        }
+                    }
+                    "start" -> {
+                        val speakerphone = call.argument<Boolean>("speakerphone") ?: true
+                        try {
+                            audioEngine.start(speakerphone)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("AUDIO_START_FAILED", e.message ?: "无法启动语音音频引擎", null)
+                        }
+                    }
+                    "stop" -> {
+                        audioEngine.stop()
+                        result.success(true)
+                    }
+                    "setMuted" -> {
+                        val muted = call.argument<Boolean>("muted") ?: false
+                        audioEngine.setMuted(muted)
+                        result.success(true)
+                    }
+                    "setSpeakerphone" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        audioEngine.setSpeakerphone(enabled)
+                        result.success(true)
+                    }
+                    "setAssistantSpeaking" -> {
+                        val speaking = call.argument<Boolean>("speaking") ?: false
+                        audioEngine.setAssistantSpeaking(speaking)
+                        result.success(true)
+                    }
+                    "flushPlayback" -> {
+                        audioEngine.flushPlayback()
+                        result.success(true)
+                    }
+                    "feedPlaybackAudio" -> {
+                        val pcm = call.argument<ByteArray>("pcm")
+                        if (pcm != null && pcm.isNotEmpty()) {
+                            audioEngine.feedPlaybackAudio(pcm)
+                        }
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        EventChannel(messenger, VOICE_AUDIO_EVENTS_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    voiceAudioEventSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    voiceAudioEventSink = null
                 }
             }
         )
@@ -495,6 +609,9 @@ class MainActivity : FlutterActivity() {
         private const val NATIVE_CHANNEL = "top.liusolo.assistant/native"
         private const val SHARE_EVENTS_CHANNEL = "top.liusolo.assistant/share_events"
         private const val NOTIFICATION_EVENTS_CHANNEL = "top.liusolo.assistant/notification_events"
+        private const val VOICE_AUDIO_CHANNEL = "top.liusolo.assistant/voice_audio"
+        private const val VOICE_AUDIO_EVENTS_CHANNEL = "top.liusolo.assistant/voice_audio_events"
         private const val REQ_POST_NOTIFICATIONS = 2001
+        private const val REQ_RECORD_AUDIO = 2002
     }
 }

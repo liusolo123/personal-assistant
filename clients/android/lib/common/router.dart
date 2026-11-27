@@ -4,6 +4,7 @@ import '../routes/chat_page.dart';
 import '../routes/image_preview_page.dart';
 import '../routes/login_page.dart';
 import '../routes/settings_page.dart';
+import '../routes/voice_call_page.dart';
 import '../states/auth_state.dart';
 import 'app_config.dart';
 
@@ -35,6 +36,14 @@ GoRouter createRouter(AuthState authState) {
           final threadId =
               state.pathParameters['threadId'] ?? AppConfig.mainThreadId;
           return ChatPage(threadId: threadId);
+        },
+      ),
+      GoRoute(
+        path: '/voice/:threadId',
+        builder: (context, state) {
+          final threadId =
+              state.pathParameters['threadId'] ?? AppConfig.mainThreadId;
+          return VoiceCallPage(threadId: threadId);
         },
       ),
       GoRoute(

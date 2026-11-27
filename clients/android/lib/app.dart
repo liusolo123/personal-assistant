@@ -12,6 +12,7 @@ import 'states/auth_state.dart';
 import 'states/chat_state.dart';
 import 'states/directory_state.dart';
 import 'states/settings_state.dart';
+import 'states/voice_call_state.dart';
 
 class PersonalAssistantApp extends StatefulWidget {
   const PersonalAssistantApp({
@@ -20,6 +21,7 @@ class PersonalAssistantApp extends StatefulWidget {
     required this.settingsState,
     required this.directoryState,
     required this.chatState,
+    this.voiceCallState,
     this.pushCoordinator,
     this.nativeBridge = const NativeBridge(),
   });
@@ -28,6 +30,7 @@ class PersonalAssistantApp extends StatefulWidget {
   final SettingsState settingsState;
   final DirectoryState directoryState;
   final ChatState chatState;
+  final VoiceCallState? voiceCallState;
   final PushServiceCoordinator? pushCoordinator;
   final NativeBridge nativeBridge;
 
@@ -37,11 +40,16 @@ class PersonalAssistantApp extends StatefulWidget {
 
 class _PersonalAssistantAppState extends State<PersonalAssistantApp> {
   late final GoRouter _router;
+  late final VoiceCallState _voiceCallState;
+  late final bool _ownsVoiceCallState;
   StreamSubscription<String>? _notificationSub;
 
   @override
   void initState() {
     super.initState();
+    _ownsVoiceCallState = widget.voiceCallState == null;
+    _voiceCallState =
+        widget.voiceCallState ?? VoiceCallState(authState: widget.authState);
     _router = createRouter(widget.authState);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initNotificationDeepLinks();
@@ -67,6 +75,9 @@ class _PersonalAssistantAppState extends State<PersonalAssistantApp> {
   @override
   void dispose() {
     unawaited(_notificationSub?.cancel());
+    if (_ownsVoiceCallState) {
+      _voiceCallState.dispose();
+    }
     _router.dispose();
     super.dispose();
   }
@@ -83,6 +94,7 @@ class _PersonalAssistantAppState extends State<PersonalAssistantApp> {
           value: widget.directoryState,
         ),
         ChangeNotifierProvider<ChatState>.value(value: widget.chatState),
+        ChangeNotifierProvider<VoiceCallState>.value(value: _voiceCallState),
         Provider<PushServiceCoordinator?>.value(value: widget.pushCoordinator),
         Provider<NativeBridge>.value(value: widget.nativeBridge),
       ],

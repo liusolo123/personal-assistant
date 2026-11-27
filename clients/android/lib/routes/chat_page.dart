@@ -406,6 +406,17 @@ class _ChatPageState extends State<ChatPage>
     }
   }
 
+  Future<void> _handleOpenVoiceCall() async {
+    FocusScope.of(context).unfocus();
+    final chatState = context.read<ChatState>();
+    final directoryState = context.read<DirectoryState>();
+    await context.push('/voice/${widget.threadId}');
+    if (!mounted) return;
+    await chatState.refreshSnapshot();
+    if (!mounted) return;
+    unawaited(directoryState.markThreadRead(widget.threadId));
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppTheme.paletteOf(context);
@@ -416,6 +427,7 @@ class _ChatPageState extends State<ChatPage>
     final title = currentThread?.title ??
         (widget.threadId == AppConfig.mainThreadId ? '主会话' : '旁聊');
     final isArchived = currentThread?.isArchived ?? false;
+    final showVoiceCallButton = directory.voiceStatus.enabled && !isArchived;
 
     final unreadCount = directory.notifications.unreadFor(widget.threadId);
     if (unreadCount > 0) {
@@ -696,7 +708,7 @@ class _ChatPageState extends State<ChatPage>
                 Positioned(
                   top: safeTop + 10,
                   left: 64,
-                  right: 14,
+                  right: showVoiceCallButton ? 64 : 14,
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: _FloatingGlassSurface(
@@ -770,6 +782,24 @@ class _ChatPageState extends State<ChatPage>
                     ),
                   ),
                 ),
+                if (showVoiceCallButton)
+                  Positioned(
+                    top: safeTop + 10,
+                    right: 14,
+                    child: _FloatingGlassSurface(
+                      borderRadius: BorderRadius.circular(20),
+                      width: 40,
+                      height: 40,
+                      tooltip: '语音通话',
+                      buttonKey: const Key('start_voice_call_button'),
+                      onTap: _handleOpenVoiceCall,
+                      child: Icon(
+                        Icons.call_rounded,
+                        size: 20,
+                        color: palette.ink,
+                      ),
+                    ),
+                  ),
                 if (chat.errorBanner != null)
                   Positioned(
                     top: safeTop + 58,
