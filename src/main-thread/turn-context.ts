@@ -4,10 +4,10 @@ import type { ContextWithSystemEvent } from "@earendil-works/pi-coding-agent";
 
 const tagPattern = /^<(personal_assistant_[a-z_]+)>\n([\s\S]*)\n<\/\1>$/;
 
-export function attachTurnContext(
-	messages: ContextWithSystemEvent["messages"],
+export function attachTurnContext<T extends ContextWithSystemEvent["messages"][number]>(
+	messages: T[],
 	blocks: readonly { tag: string; body: string }[],
-): ContextWithSystemEvent["messages"] {
+): T[] {
 	if (!blocks.length) return messages;
 	const index = messages.findLastIndex((message) => message.role === "user");
 	if (index < 0) return messages;
@@ -25,7 +25,7 @@ export function attachTurnContext(
 			...blocks.map(({ tag, body }) => ({ type: "text" as const, text: `<${tag}>\n${body}\n</${tag}>` })),
 			...existing,
 		],
-	});
+	} as T);
 }
 
 export function stripTurnContextText(content: UserMessage["content"]): string {

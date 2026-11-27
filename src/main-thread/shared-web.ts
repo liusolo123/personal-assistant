@@ -1,10 +1,14 @@
 // Authenticates the public entrance and streams each request to its account's private socket.
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { connect as connectSocket } from "node:net";
+import type { Duplex } from "node:stream";
 import { AdminControlPlane } from "./admin-http.ts";
 import type { AdminModelStore } from "./admin-model-store.ts";
+import { ClientAuth } from "./client-auth.ts";
 import type { SharedWebAuthStore } from "./shared-web-auth-store.ts";
 import { serveChat } from "./web.ts";
 import { pageBinding, WebAuth } from "./web-auth.ts";
+import { rejectUpgrade } from "./ws-server.ts";
 
 const forwardingHeaders = [
 	"content-type",
@@ -13,6 +17,14 @@ const forwardingHeaders = [
 	"sec-fetch-site",
 	"x-upload-request",
 	"x-filename",
+	"last-event-id",
+];
+const upgradeHeaders = [
+	"upgrade",
+	"connection",
+	"sec-websocket-key",
+	"sec-websocket-version",
+	"sec-websocket-protocol",
 ];
 const responseHeaders = [
 	"content-type",
@@ -32,10 +44,18 @@ export async function listenSharedWeb(
 	options: { adminStore?: AdminModelStore } = {},
 ) {
 	const auth = new WebAuth(store, origin, Date.now, "shared");
-	const adminControl = options.adminStore ? new AdminControlPlane(store, options.adminStore, backends) : undefined;
+	const clientAuth = new ClientAuth(store, Date.now);
+	const adminControl = options.adminStore
+		? new AdminControlPlane(store, options.adminStore, backends, (username) => clientAuth.revokeUser(username))
+		: undefined;
 	const host = new URL(origin).host;
 	const server = createServer((request, response) => {
 		void route(request, response).catch(() => unavailable(response));
+	});
+	server.on("upgrade", (request, socket, head) => {
+		void routeUpgrade(request, socket, head).catch(() =>
+			rejectUpgrade(socket, 503, { code: "unavailable", error: "当前助理暂时不可用。" }),
+		);
 	});
 	server.once("close", () => adminControl?.close());
 	await new Promise<void>((resolve, reject) => {
@@ -51,6 +71,12 @@ export async function listenSharedWeb(
 	return server;
 
 	async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
+		const rawUrl = request.url ?? "";
+		const rawPath = rawUrl.split("?", 1)[0];
+		if (rawPath === "/api/client" || rawPath.startsWith("/api/client/")) {
+			await routeClient(request, response, rawUrl, rawPath);
+			return;
+		}
 		const session = await auth.authorize(request, response);
 		if (!session) return;
 		const url = request.url ?? "";
@@ -89,6 +115,121 @@ export async function listenSharedWeb(
 		auth.watch(session, response);
 		proxy(request, response, socket, apiUrl, host);
 	}
+
+	async function routeClient(
+		request: IncomingMessage,
+		response: ServerResponse,
+		url: string,
+		path: string,
+	): Promise<void> {
+		if (await clientAuth.handleManagement(request, response, path)) return;
+		if (path !== "/api/client/v1" && !path.startsWith("/api/client/v1/")) {
+			response
+				.writeHead(404, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" })
+				.end(JSON.stringify({ error: "客户端接口不存在。" }));
+			return;
+		}
+		const session = clientAuth.authenticate(request);
+		if (!session) {
+			response
+				.writeHead(401, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" })
+				.end(JSON.stringify({ error: "设备未登录或令牌已失效。" }));
+			return;
+		}
+		const apiUrl = `/api${url.slice("/api/client/v1".length)}`;
+		const apiPath = apiUrl.split("?", 1)[0];
+		if (apiPath === "/api/admin" || apiPath.startsWith("/api/admin/")) {
+			forbidden(response, "客户端接口不支持管理后台操作。");
+			return;
+		}
+		if (request.method === "GET" && apiPath === "/api/session") {
+			response
+				.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" })
+				.end(
+					JSON.stringify({
+						username: session.device.username,
+						isAdmin: false,
+						deviceId: session.device.id,
+					}),
+				);
+			return;
+		}
+		const socket = backends.get(session.device.username);
+		if (!socket || !clientAuth.isCurrent(session.digest)) return unavailable(response);
+		if (adminControl) await adminControl.ensureSynced(session.device.username);
+		clientAuth.watch(session, response);
+		proxy(request, response, socket, apiUrl, host);
+	}
+
+	async function routeUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+		const rawUrl = request.url ?? "";
+		const rawPath = rawUrl.split("?", 1)[0];
+		if (rawPath !== "/api/client/v1/voice") {
+			rejectUpgrade(socket, 404, { code: "not_found", error: "升级接口不存在。" });
+			return;
+		}
+		const session = clientAuth.authenticate(request);
+		if (!session) {
+			rejectUpgrade(socket, 401, { code: "unauthorized", error: "设备未登录或令牌已失效。" });
+			return;
+		}
+		const backendSocket = backends.get(session.device.username);
+		if (!backendSocket || !clientAuth.isCurrent(session.digest)) {
+			rejectUpgrade(socket, 503, { code: "unavailable", error: "当前助理暂时不可用。" });
+			return;
+		}
+		if (adminControl) await adminControl.ensureSynced(session.device.username);
+		if (socket.destroyed || !clientAuth.isCurrent(session.digest)) {
+			rejectUpgrade(socket, 401, { code: "unauthorized", error: "设备未登录或令牌已失效。" });
+			return;
+		}
+		const apiUrl = `/api${rawUrl.slice("/api/client/v1".length)}`;
+		if (/[\r\n]/.test(apiUrl)) {
+			rejectUpgrade(socket, 400, { code: "invalid_upgrade", error: "无效的升级路径。" });
+			return;
+		}
+		clientAuth.watch(session, socket);
+		tunnelUpgrade(request, socket, head, backendSocket, apiUrl, host);
+	}
+}
+
+function tunnelUpgrade(
+	request: IncomingMessage,
+	clientSocket: Duplex,
+	head: Buffer,
+	socketPath: string,
+	path: string,
+	host: string,
+): void {
+	const upstream = connectSocket(socketPath);
+	let connected = false;
+	upstream.once("connect", () => {
+		connected = true;
+		if (clientSocket.destroyed) {
+			upstream.destroy();
+			return;
+		}
+		const lines = [`GET ${path} HTTP/1.1`, `Host: ${host}`];
+		for (const name of upgradeHeaders) {
+			const value = request.headers[name];
+			if (typeof value === "string" && !/[\r\n]/.test(value)) {
+				lines.push(`${name}: ${value}`);
+			}
+		}
+		upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
+		if (head.byteLength > 0) upstream.write(head);
+		clientSocket.pipe(upstream);
+		upstream.pipe(clientSocket);
+	});
+	upstream.on("error", () => {
+		if (!connected) rejectUpgrade(clientSocket, 503, { code: "unavailable", error: "当前助理暂时不可用。" });
+		else clientSocket.destroy();
+	});
+	clientSocket.on("error", () => upstream.destroy());
+	clientSocket.once("end", () => upstream.destroy());
+	clientSocket.once("close", () => upstream.destroy());
+	upstream.once("end", () => clientSocket.destroy());
+	upstream.once("close", () => clientSocket.destroy());
 }
 
 function proxy(

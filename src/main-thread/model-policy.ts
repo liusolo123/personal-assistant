@@ -168,6 +168,14 @@ export function defaultThinkingFor(reasoning: boolean, supported: readonly Think
 	return supported.find((level) => level !== "off") ?? "off";
 }
 
+export function lowestNonOffThinking(reasoning: boolean, supported: readonly ThinkingLevel[]): ThinkingLevel {
+	if (!reasoning) return "off";
+	for (const level of allThinkingLevels) {
+		if (level !== "off" && supported.includes(level)) return level;
+	}
+	return "off";
+}
+
 export function validProviderId(value: string): boolean {
 	return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value);
 }

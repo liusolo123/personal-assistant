@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setImmediate as nextTick } from "node:timers/promises";
 import type { UserMessage } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { type AgentSession, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SearchClient } from "./anysearch.ts";
 import { projectAttachments, selectAttachments } from "./attachment-context.ts";
@@ -10,6 +11,7 @@ import type { Attachment } from "./attachment-formats.ts";
 import { excerpts, historyAnswer } from "./history.ts";
 import { type MemoryAccess, memoryEvidenceKey } from "./memory-context.ts";
 import {
+	lowestNonOffThinking,
 	type ModelPolicyManager,
 	type ThinkingLevel,
 	type ThreadModelSelection,
@@ -42,7 +44,11 @@ import {
 	startTurn,
 	type Turn,
 } from "./transcript.ts";
+import { attachTurnContext } from "./turn-context.ts";
 import type { WorkspaceAccess } from "./workspace-tools.ts";
+
+const voiceTurnPrompt =
+	"当前处于实时语音通话轮次。请默认使用自然、口语化的中文简洁回复，优先用两到四句话讲清重点，避免朗读 Markdown 符号、长链接或大段结构化模板。如果用户明确要求详细展开、写代码、列清单或做长篇分析，请在回复中完整输出所需内容，便于用户挂断后在屏幕和聊天记录中查看。";
 
 export type Checkpoint = "before-start" | "started" | "reply-written" | "completion-written";
 export const defaultPageLimit = 30;
@@ -78,6 +84,7 @@ type ActiveRequest = {
 	attachmentTask?: boolean;
 	recordFromAttachment?: ActiveRequest["goalInput"];
 	workspace?: WorkspaceAccess;
+	voice?: boolean;
 	pending: { insertId: string; text: string; receivedAt: number }[];
 	publishTurn?: () => void;
 };
@@ -127,6 +134,16 @@ function installPageEvidence(session: AgentSession, access: () => SearchAccess |
 	};
 }
 
+// Attaches spoken-style voice turn guidance only to the active voice turn request, never to the saved transcript.
+function installVoiceContext(session: AgentSession, isVoiceTurn: () => boolean) {
+	const original = session.agent.transformContext;
+	session.agent.transformContext = async (messages, turnSignal) => {
+		const context = original ? await original(messages, turnSignal) : messages;
+		if (!isVoiceTurn() || turnSignal?.aborted) return context;
+		return attachTurnContext(context, [{ tag: "personal_assistant_voice_turn", body: voiceTurnPrompt }]);
+	};
+}
+
 export class MainThread {
 	readonly #path: string;
 	readonly #store: RequestStore;
@@ -135,6 +152,7 @@ export class MainThread {
 	readonly #options: ThreadOptions;
 	readonly #listeners = new Set<(event: MainEvent) => void>();
 	readonly #searchGrants = new Map<string, () => boolean>();
+	readonly #voiceTurns = new Set<string>();
 	#sessionId: string | null;
 	#drain: Promise<void> | undefined;
 	#active: ActiveRequest | undefined;
@@ -159,6 +177,7 @@ export class MainThread {
 			if (selection) this.#publish({ type: "model", data: selection });
 		});
 		if (options.searchEnabled) installPageEvidence(session, () => this.webSearchAccess);
+		installVoiceContext(session, () => this.#active?.voice === true && !this.#active.requestAbort.signal.aborted);
 	}
 
 	static async open(options: ThreadOptions): Promise<MainThread> {
@@ -216,6 +235,7 @@ export class MainThread {
 		history?: HistoryRequest,
 		attachmentDigest?: string,
 		searchGrant?: () => boolean,
+		options?: { voice?: boolean },
 	) {
 		this.#checkFile();
 		const accepted = this.#store.accept(
@@ -230,6 +250,7 @@ export class MainThread {
 		if (inserted) {
 			// A recovered queue entry cannot prove it still has an owner session.
 			if (this.#options.searchEnabled && searchGrant) this.#searchGrants.set(requestId, searchGrant);
+			if (options?.voice) this.#voiceTurns.add(requestId);
 			this.#publish({ type: "request", data: this.#visible(row) });
 			this.#options.onStatusChange?.(true);
 		}
@@ -408,6 +429,10 @@ export class MainThread {
 
 	get busy(): boolean {
 		return this.#active !== undefined || this.#store.queued() !== undefined;
+	}
+
+	get activeRequestId(): string | undefined {
+		return this.#active?.requestId;
 	}
 
 	get idle(): boolean {
@@ -638,6 +663,7 @@ export class MainThread {
 		let modelName: string | null = null;
 		const searchGrant = this.#searchGrants.get(requestId);
 		this.#searchGrants.delete(requestId);
+		const isVoice = this.#voiceTurns.delete(requestId);
 		this.#store.start(requestId);
 		const startId = startTurn(this.#manager, requestId);
 		const files = this.attachments.forRequest(requestId);
@@ -657,6 +683,7 @@ export class MainThread {
 			accepting: false,
 			goalInput: { requestId, text: row.text, receivedAt: row.receivedAt },
 			requestAbort: new AbortController(),
+			voice: isVoice,
 			pending: [],
 		};
 		if (searchGrant) {
@@ -671,6 +698,7 @@ export class MainThread {
 		this.#options.onStatusChange?.(false);
 		await this.#options.checkpoint?.("started", requestId);
 		let releaseProvider: (() => void) | undefined;
+		let restoreThinkingLevel: ThinkingLevel | undefined;
 		let outcome: { result: "settled" | "skipped" | "failed"; handedOff: boolean; error: unknown } | undefined;
 		try {
 			if (active.phase === "stopping") {
@@ -687,7 +715,10 @@ export class MainThread {
 					modelName = resolved.model.displayName;
 					releaseProvider = this.#options.modelPolicy.acquireProvider(resolved.model.providerId);
 					await this.#session.setModel(resolved.piModel);
-					this.#session.setThinkingLevel(resolved.selection.effectiveThinkingLevel);
+					const turnThinking = isVoice
+						? lowestNonOffThinking(resolved.model.reasoning, resolved.model.supportedThinkingLevels)
+						: resolved.selection.effectiveThinkingLevel;
+					this.#session.setThinkingLevel(turnThinking);
 					if (resolved.selection.fallbackApplied) {
 						this.#publish({ type: "model", data: resolved.selection });
 					}
@@ -695,9 +726,15 @@ export class MainThread {
 				}
 			} else {
 				modelName = this.#session.model?.name ?? null;
+				if (isVoice && this.#session.model) {
+					restoreThinkingLevel = this.#session.thinkingLevel;
+					const supported = getSupportedThinkingLevels(this.#session.model);
+					this.#session.setThinkingLevel(lowestNonOffThinking(this.#session.model.reasoning, supported));
+				}
 				outcome = await this.#runInput(active, row, running, startId, files);
 			}
 		} finally {
+			if (restoreThinkingLevel !== undefined) this.#session.setThinkingLevel(restoreThinkingLevel);
 			releaseProvider?.();
 		}
 		const { result, handedOff, error } = outcome;

@@ -18,11 +18,14 @@ import { type EffectiveUserPolicy, validThinkingLevel } from "./model-policy.ts"
 import { outputMimeTypes } from "./output-formats.ts";
 import { describeSchedule, parseSchedule } from "./proactive-schedule.ts";
 import { maxActiveJobs, validJobBody, validJobTitle } from "./proactive-store.ts";
-import { streamDirectory, streamMainThread } from "./sse.ts";
+import { streamClientEvents, streamDirectory, streamMainThread } from "./sse.ts";
 import { ThreadDirectory } from "./thread-directory.ts";
 import { validTitle } from "./thread-tool.ts";
+import { VoiceGateway } from "./voice-gateway.ts";
+import type { VoiceRuntime } from "./voice-types.ts";
 import { serveChat } from "./web.ts";
 import type { WebAuth } from "./web-auth.ts";
+import { rejectUpgrade } from "./ws-server.ts";
 
 const maxBodyBytes = 128 * 1024;
 let activeUploads = 0;
@@ -31,14 +34,40 @@ export async function listenMainThread(
 	threads: MainThread | ThreadDirectory,
 	address: number | string,
 	auth?: WebAuth,
-	options: { trustProxyAuth?: boolean } = {},
+	options: { trustProxyAuth?: boolean; voice?: VoiceRuntime } = {},
 ) {
+	const trustProxyAuth = options.trustProxyAuth === true;
+	const voiceGateway =
+		threads instanceof ThreadDirectory
+			? new VoiceGateway(threads, options.voice, trustProxyAuth ? () => true : undefined)
+			: undefined;
 	const server = createServer((request, response) => {
-		void route(threads, request, response, auth, options.trustProxyAuth === true).catch((error: unknown) => {
+		void route(threads, request, response, auth, trustProxyAuth, voiceGateway).catch((error: unknown) => {
 			console.error("assistant: thread request failed", error);
 			if (response.headersSent) response.destroy();
 			else json(response, 500, { error: "会话暂时不可用。" });
 		});
+	});
+	server.on("upgrade", (request, socket, head) => {
+		const rawPath = (request.url ?? "").split("?", 1)[0];
+		if (rawPath !== "/api/voice") {
+			rejectUpgrade(socket, 404, { code: "not_found", error: "升级接口不存在。" });
+			return;
+		}
+		if (auth && !trustProxyAuth) {
+			rejectUpgrade(socket, 403, { code: "forbidden", error: "语音接口仅支持原生客户端令牌接入。" });
+			return;
+		}
+		if (!voiceGateway) {
+			rejectUpgrade(socket, 503, { code: "voice_disabled", error: "语音通话功能未启用。" });
+			return;
+		}
+		void voiceGateway
+			.handleUpgrade(request, socket, head)
+			.catch(() => rejectUpgrade(socket, 503, { code: "voice_unavailable", error: "语音通话暂时不可用。" }));
+	});
+	server.once("close", () => {
+		void voiceGateway?.close();
 	});
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
@@ -58,6 +87,7 @@ async function route(
 	response: ServerResponse,
 	auth: WebAuth | undefined,
 	trustProxyAuth: boolean,
+	voiceGateway: VoiceGateway | undefined,
 ): Promise<void> {
 	if (!auth && request.headers["x-assistant-form-auth"] === "required") {
 		return json(response, 503, { error: "网页登录暂不可用。" });
@@ -156,12 +186,28 @@ async function route(
 			json(response, 200, directory?.models?.publicState() ?? { defaultModelKey: null, models: [] });
 			return;
 		}
+		if (url === "/api/voice/status") {
+			json(response, 200, voiceGateway?.status() ?? { enabled: false, defaultVoice: null, voices: [] });
+			return;
+		}
 		if (url === "/api/threads") {
 			json(response, 200, directory?.list() ?? [{ id: "main", title: "主会话", state: "active" }]);
 			return;
 		}
 		if (url === "/api/threads/events") {
 			streamDirectory(directory, response, session && auth?.watch(session, response));
+			return;
+		}
+		if (pathname === "/api/events") {
+			const cursor = parseNotificationCursor(parsedUrl.searchParams, request.headers["last-event-id"]);
+			if (cursor === "invalid") {
+				json(response, 400, { error: "通知游标参数不正确。" });
+				return;
+			}
+			streamClientEvents(directory, response, {
+				afterNotificationSeq: cursor,
+				authorized: session && auth?.watch(session, response),
+			});
 			return;
 		}
 		if (match && (action === undefined || (action === "events" && !parsedUrl.search))) {
@@ -980,6 +1026,20 @@ function hasRequestId(value: unknown): value is { requestId: string } {
 function json(response: ServerResponse, status: number, data: object): void {
 	response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
 	response.end(JSON.stringify(data));
+}
+
+function parseNotificationCursor(
+	params: URLSearchParams,
+	lastEventId: string | string[] | undefined,
+): number | undefined | "invalid" {
+	for (const key of params.keys()) {
+		if (key !== "afterNotificationSeq") return "invalid";
+	}
+	const raw = params.get("afterNotificationSeq") ?? (typeof lastEventId === "string" ? lastEventId.trim() : undefined);
+	if (raw === undefined || raw === "") return undefined;
+	if (!/^(?:0|[1-9]\d*)$/.test(raw)) return "invalid";
+	const value = Number(raw);
+	return Number.isSafeInteger(value) ? value : "invalid";
 }
 
 function parsePageQuery(params: URLSearchParams): { before?: number; limit?: number } | undefined {
