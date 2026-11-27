@@ -1,7 +1,9 @@
 import 'package:dio/dio.dart';
 
 import '../models/auth_session.dart';
+import '../models/chat_models.dart';
 import '../models/device_info.dart';
+import '../models/thread_models.dart';
 import 'app_config.dart';
 
 class ApiException implements Exception {
@@ -9,11 +11,15 @@ class ApiException implements Exception {
     required this.message,
     this.statusCode,
     this.retryAfterSeconds,
+    this.code,
+    this.hasText,
   });
 
   final String message;
   final int? statusCode;
   final int? retryAfterSeconds;
+  final String? code;
+  final bool? hasText;
 
   @override
   String toString() => message;
@@ -156,12 +162,285 @@ class ApiClient {
     }
   }
 
+  static String threadBasePath(String threadId) {
+    return threadId == AppConfig.mainThreadId
+        ? '/api/client/v1/main'
+        : '/api/client/v1/threads/$threadId';
+  }
+
+  Uri buildClientEventsUri({int? afterNotificationSeq}) {
+    final base = AppConfig.normalizeServerUrl(_serverUrlProvider());
+    final query = afterNotificationSeq != null
+        ? '?afterNotificationSeq=$afterNotificationSeq'
+        : '';
+    return Uri.parse('$base/api/client/v1/events$query');
+  }
+
+  Uri buildThreadEventsUri(String threadId) {
+    final base = AppConfig.normalizeServerUrl(_serverUrlProvider());
+    return Uri.parse('$base${threadBasePath(threadId)}/events');
+  }
+
+  Map<String, String> authHeaders() {
+    final token = _tokenProvider();
+    if (token == null || token.isEmpty) return const {};
+    return {'Authorization': 'Bearer $token'};
+  }
+
+  Future<List<ThreadRow>> listThreads() async {
+    try {
+      final response = await _dio.get<List<dynamic>>('/api/client/v1/threads');
+      final data = response.data;
+      if (data == null) return const [];
+      return data
+          .whereType<Map<String, dynamic>>()
+          .map(ThreadRow.fromJson)
+          .toList(growable: false);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<String> createThread(String title) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/client/v1/threads',
+        data: {'title': title},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      final id = response.data?['id'];
+      if (id is! String || id.isEmpty) {
+        throw const ApiException(message: '创建旁聊失败：服务端未返回会话编号。');
+      }
+      return id;
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> renameThread(String threadId, String title) async {
+    try {
+      await _dio.post<void>(
+        '/api/client/v1/threads/$threadId/rename',
+        data: {'title': title},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> archiveThread(String threadId) async {
+    try {
+      await _dio.post<void>(
+        '/api/client/v1/threads/$threadId/archive',
+        data: const <String, dynamic>{},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> restoreThread(String threadId) async {
+    try {
+      await _dio.post<void>(
+        '/api/client/v1/threads/$threadId/restore',
+        data: const <String, dynamic>{},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> confirmThread(String threadId) async {
+    try {
+      await _dio.post<void>(
+        '/api/client/v1/threads/$threadId/confirm',
+        data: const <String, dynamic>{},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<PublicModelsState> getModels() async {
+    try {
+      final response =
+          await _dio.get<Map<String, dynamic>>('/api/client/v1/models');
+      final data = response.data;
+      if (data == null) return const PublicModelsState();
+      return PublicModelsState.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<NotificationSummary> getNotifications() async {
+    try {
+      final response =
+          await _dio.get<Map<String, dynamic>>('/api/client/v1/notifications');
+      final data = response.data;
+      if (data == null) return const NotificationSummary();
+      return NotificationSummary.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<NotificationSummary> markThreadNotificationsRead(
+    String threadId,
+  ) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/client/v1/notifications/read',
+        data: {'threadId': threadId},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      final data = response.data;
+      if (data == null) return const NotificationSummary();
+      return NotificationSummary.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<ThreadSnapshot> getThreadSnapshot(
+    String threadId, {
+    int? before,
+    int? limit,
+  }) async {
+    try {
+      final query = <String, dynamic>{
+        'before': ?before,
+        'limit': ?limit,
+      };
+      final response = await _dio.get<Map<String, dynamic>>(
+        threadBasePath(threadId),
+        queryParameters: query.isEmpty ? null : query,
+      );
+      final data = response.data;
+      if (data == null) return const ThreadSnapshot(requests: []);
+      return ThreadSnapshot.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> sendMessage(
+    String threadId, {
+    required String requestId,
+    required String text,
+  }) async {
+    try {
+      await _dio.post<Map<String, dynamic>>(
+        '${threadBasePath(threadId)}/messages',
+        data: {
+          'requestId': requestId,
+          'text': text,
+        },
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> stopReply(
+    String threadId, {
+    required String requestId,
+  }) async {
+    try {
+      await _dio.post<Map<String, dynamic>>(
+        '${threadBasePath(threadId)}/stop',
+        data: {'requestId': requestId},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> insertQueued(
+    String threadId, {
+    required String requestId,
+    required String queuedRequestId,
+  }) async {
+    try {
+      await _dio.post<Map<String, dynamic>>(
+        '${threadBasePath(threadId)}/insert',
+        data: {
+          'requestId': requestId,
+          'queuedRequestId': queuedRequestId,
+        },
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<void> resendMessage(
+    String threadId, {
+    required String requestId,
+    required String sourceRequestId,
+    bool includeAttachments = true,
+  }) async {
+    try {
+      await _dio.post<Map<String, dynamic>>(
+        '${threadBasePath(threadId)}/resend',
+        data: {
+          'requestId': requestId,
+          'sourceRequestId': sourceRequestId,
+          'includeAttachments': includeAttachments,
+        },
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<ThreadModelSelection> setThreadModel(
+    String threadId, {
+    required String modelKey,
+    String? thinkingLevel,
+  }) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '${threadBasePath(threadId)}/model',
+        data: {
+          'modelKey': modelKey,
+          'thinkingLevel': ?thinkingLevel,
+        },
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      final data = response.data;
+      if (data == null) return const ThreadModelSelection();
+      return ThreadModelSelection.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
   ApiException _mapDioException(DioException e) {
     final status = e.response?.statusCode;
     final data = e.response?.data;
     String? serverMessage;
-    if (data is Map && data['error'] is String) {
-      serverMessage = (data['error'] as String).trim();
+    String? errorCode;
+    bool? hasText;
+    if (data is Map) {
+      if (data['error'] is String) {
+        serverMessage = (data['error'] as String).trim();
+      }
+      if (data['code'] is String) {
+        errorCode = data['code'] as String;
+      }
+      if (data['hasText'] is bool) {
+        hasText = data['hasText'] as bool;
+      }
     }
     int? retryAfter;
     final rawRetryAfter = e.response?.headers.value('retry-after');
@@ -182,7 +461,12 @@ class ApiClient {
     }
 
     if (serverMessage != null && serverMessage.isNotEmpty) {
-      return ApiException(message: serverMessage, statusCode: status);
+      return ApiException(
+        message: serverMessage,
+        statusCode: status,
+        code: errorCode,
+        hasText: hasText,
+      );
     }
 
     switch (e.type) {

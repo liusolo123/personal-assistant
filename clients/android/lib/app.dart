@@ -1,10 +1,12 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'common/app_theme.dart';
 import 'common/router.dart';
 import 'states/auth_state.dart';
+import 'states/chat_state.dart';
+import 'states/directory_state.dart';
 import 'states/settings_state.dart';
 
 class PersonalAssistantApp extends StatefulWidget {
@@ -12,10 +14,14 @@ class PersonalAssistantApp extends StatefulWidget {
     super.key,
     required this.authState,
     required this.settingsState,
+    required this.directoryState,
+    required this.chatState,
   });
 
   final AuthState authState;
   final SettingsState settingsState;
+  final DirectoryState directoryState;
+  final ChatState chatState;
 
   @override
   State<PersonalAssistantApp> createState() => _PersonalAssistantAppState();
@@ -41,7 +47,13 @@ class _PersonalAssistantAppState extends State<PersonalAssistantApp> {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<AuthState>.value(value: widget.authState),
-        ChangeNotifierProvider<SettingsState>.value(value: widget.settingsState),
+        ChangeNotifierProvider<SettingsState>.value(
+          value: widget.settingsState,
+        ),
+        ChangeNotifierProvider<DirectoryState>.value(
+          value: widget.directoryState,
+        ),
+        ChangeNotifierProvider<ChatState>.value(value: widget.chatState),
       ],
       child: Consumer<SettingsState>(
         builder: (context, settings, _) {

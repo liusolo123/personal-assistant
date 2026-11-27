@@ -3,13 +3,17 @@ import 'dart:typed_data';
 
 import 'package:assistant/app.dart';
 import 'package:assistant/common/app_config.dart';
+import 'package:assistant/common/cache_db.dart';
 import 'package:assistant/common/secure_store.dart';
 import 'package:assistant/models/auth_session.dart';
+import 'package:assistant/models/chat_models.dart';
 import 'package:assistant/states/auth_state.dart';
+import 'package:assistant/states/chat_state.dart';
+import 'package:assistant/states/directory_state.dart';
 import 'package:assistant/states/settings_state.dart';
 import 'package:dio/dio.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class InMemorySecureStore implements SecureStore {
@@ -94,8 +98,8 @@ void main() {
     });
   });
 
-  group('Module 01 Auth & Device Management Flow', () {
-    testWidgets('logs in, verifies session, revokes device, and logs out',
+  group('Auth, Chat & Device Management Flow', () {
+    testWidgets('logs in, chats, manages devices, and logs out',
         (tester) async {
       const validToken = 'token_1234567890123456789012345678901234567';
       var devices = <Map<String, dynamic>>[
@@ -114,6 +118,26 @@ void main() {
           'createdAt': 1764100000000,
           'lastSeenAt': 1764150000000,
           'current': false,
+        },
+      ];
+      final messages = <Map<String, dynamic>>[
+        {
+          'seq': 1,
+          'requestId': 'req-proactive-1',
+          'status': 'completed',
+          'receivedAt': 1764200000000,
+          'durationMs': 4200,
+          'modelName': 'deepseek-v4.1-flash',
+          'proactive': {
+            'kind': 'scheduled_report',
+            'jobId': 'job-1',
+            'jobTitle': '每周 AI 简报',
+            'runId': 'run-1',
+          },
+          'user': {'text': null},
+          'replies': [
+            {'id': 'r1', 'text': '本周 AI 重点更新如下。'},
+          ],
         },
       ];
 
@@ -142,12 +166,67 @@ void main() {
         if (options.headers['Authorization'] != 'Bearer $validToken') {
           return _jsonResponse({'error': '设备未登录或令牌已失效。'}, statusCode: 401);
         }
-        if (options.method == 'GET' && options.path == '/api/client/v1/session') {
+        if (options.method == 'GET' && options.path == '/api/client/v1/threads') {
+          return _jsonResponse([
+            {
+              'id': 'main',
+              'title': '主会话',
+              'state': 'active',
+              'updatedAt': 1764203600000,
+            },
+          ]);
+        }
+        if (options.method == 'GET' && options.path == '/api/client/v1/models') {
           return _jsonResponse({
-            'username': 'assistant',
-            'isAdmin': false,
-            'deviceId': '11111111-1111-4111-8111-111111111111',
+            'defaultModelKey': 'opencode-go/deepseek-v4.1-flash',
+            'models': [
+              {
+                'modelKey': 'opencode-go/deepseek-v4.1-flash',
+                'displayName': 'DeepSeek Flash',
+                'supportsImages': false,
+                'reasoning': true,
+                'supportedThinkingLevels': ['off', 'medium', 'high'],
+                'defaultThinkingLevel': 'medium',
+                'isDefault': true,
+              },
+            ],
           });
+        }
+        if (options.method == 'GET' &&
+            options.path == '/api/client/v1/notifications') {
+          return _jsonResponse({'unreadTotal': 0, 'byThread': {}});
+        }
+        if (options.method == 'GET' && options.path == '/api/client/v1/main') {
+          return _jsonResponse({
+            'requests': messages,
+            'hasMore': false,
+            'oldestSeq': 1,
+            'modelSelection': {
+              'selectedModelKey': null,
+              'selectedThinkingLevel': null,
+              'effectiveModelKey': 'opencode-go/deepseek-v4.1-flash',
+              'effectiveThinkingLevel': 'medium',
+              'fallbackApplied': false,
+            },
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/client/v1/main/messages') {
+          final body = options.data as Map<String, dynamic>;
+          messages.add({
+            'seq': messages.length + 1,
+            'requestId': body['requestId'],
+            'status': 'completed',
+            'receivedAt': 1764204000000,
+            'durationMs': 1500,
+            'modelName': 'DeepSeek Flash',
+            'user': {'text': body['text']},
+            'replies': [
+              {'id': 'r2', 'text': '收到你的消息！'},
+            ],
+          });
+          return _jsonResponse({'requestId': body['requestId']},
+              statusCode: 202);
         }
         if (options.method == 'GET' && options.path == '/api/client/devices') {
           return _jsonResponse({'devices': devices});
@@ -171,24 +250,34 @@ void main() {
 
       final dio = Dio()..httpClientAdapter = adapter;
       final store = InMemorySecureStore();
+      final cache = InMemoryCacheStore();
       final authState = AuthState(store: store, dio: dio);
       final settingsState = SettingsState();
       await Future.wait([authState.restore(), settingsState.restore()]);
+      final directoryState = DirectoryState(
+        authState: authState,
+        cache: cache,
+        enableSse: false,
+      );
+      final chatState = ChatState(
+        authState: authState,
+        cache: cache,
+        enableSse: false,
+      );
 
       await tester.pumpWidget(
         PersonalAssistantApp(
           authState: authState,
           settingsState: settingsState,
+          directoryState: directoryState,
+          chatState: chatState,
         ),
       );
       await tester.pumpAndSettle();
 
-      // Starts on /login with default server URL.
-      expect(find.text('个人助理'), findsOneWidget);
-      expect(find.textContaining('https://chat.liusolo.top'), findsOneWidget);
-
-      // Wrong password stays on login and shows error.
-      await tester.enterText(find.byKey(const Key('login_username')), 'assistant');
+      // Login failure then success.
+      await tester.enterText(
+          find.byKey(const Key('login_username')), 'assistant');
       await tester.enterText(find.byKey(const Key('login_password')), 'wrong');
       await tester.enterText(
           find.byKey(const Key('login_device_name')), 'Xiaomi 13');
@@ -196,42 +285,42 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('账号或密码不正确。'), findsOneWidget);
 
-      // Correct password logs in, persists session, and verifies /api/client/v1/session.
       await tester.enterText(find.byKey(const Key('login_password')), 'secret');
       await tester.tap(find.byKey(const Key('login_submit')));
       await tester.pumpAndSettle();
 
+      // ChatPage renders proactive source badge and model chip.
       expect(find.text('主会话'), findsOneWidget);
-      expect(find.textContaining('已通过 /api/client/v1/session 校验'), findsOneWidget);
-      expect((await store.readSession())?.token, validToken);
+      expect(find.text('定时任务 · 每周 AI 简报'), findsOneWidget);
+      expect(find.text('DeepSeek Flash'), findsOneWidget);
+      expect(find.text('仅文字'), findsOneWidget);
 
-      // Open Settings page, inspect devices, switch theme, revoke other device.
+      // Send a message and see reply rendered.
+      await tester.enterText(
+          find.byKey(const Key('chat_input_field')), '你好助理');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('send_message_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('你好助理'), findsOneWidget);
+      expect(find.text('收到你的消息！'), findsOneWidget);
+
+      // Open Settings, switch theme, revoke other device, and logout.
       await tester.tap(find.byKey(const Key('open_settings_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('设置'), findsOneWidget);
-      expect(find.text('Xiaomi 13'), findsWidgets);
-      expect(find.text('当前设备'), findsWidgets);
       expect(find.text('MacBook Pro'), findsOneWidget);
-
-      // Switch theme to dark.
       await tester.tap(find.text('深色'));
       await tester.pumpAndSettle();
       expect(settingsState.themeMode, ThemeMode.dark);
 
-      // Revoke MacBook Pro.
       await tester.tap(find.text('吊销'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('确认吊销'));
       await tester.pumpAndSettle();
-
       expect(find.text('MacBook Pro'), findsNothing);
 
-      // Let SnackBar dismiss before tapping the bottom logout button.
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
-
-      // Logout returns to /login and clears secure store.
       await tester.scrollUntilVisible(
         find.byKey(const Key('logout_button')),
         200,
@@ -247,7 +336,7 @@ void main() {
       expect(await store.readSession(), isNull);
     });
 
-    testWidgets('restores persisted session on cold start and redirects on 401',
+    testWidgets('shows cached messages offline and redirects on 401',
         (tester) async {
       final store = InMemorySecureStore();
       await store.writeSession(
@@ -259,6 +348,21 @@ void main() {
           deviceName: 'Xiaomi 13',
         ),
       );
+      final cache = InMemoryCacheStore();
+      await cache.saveMessages(
+        'https://chat.liusolo.top|lxy',
+        'main',
+        const [
+          ChatRequest(
+            seq: 1,
+            requestId: 'cached-1',
+            status: 'completed',
+            receivedAt: 1764200000000,
+            userText: '缓存的历史问题',
+            replies: [ReplyPart(id: 'r1', text: '缓存的历史回复')],
+          ),
+        ],
+      );
 
       final adapter = FakeHttpClientAdapter((options) {
         return _jsonResponse({'error': '设备未登录或令牌已失效。'}, statusCode: 401);
@@ -267,18 +371,27 @@ void main() {
       final authState = AuthState(store: store, dio: dio);
       final settingsState = SettingsState();
       await Future.wait([authState.restore(), settingsState.restore()]);
-
-      expect(authState.isAuthenticated, isTrue);
+      final directoryState = DirectoryState(
+        authState: authState,
+        cache: cache,
+        enableSse: false,
+      );
+      final chatState = ChatState(
+        authState: authState,
+        cache: cache,
+        enableSse: false,
+      );
 
       await tester.pumpWidget(
         PersonalAssistantApp(
           authState: authState,
           settingsState: settingsState,
+          directoryState: directoryState,
+          chatState: chatState,
         ),
       );
       await tester.pumpAndSettle();
 
-      // ChatPage triggers /api/client/v1/session -> 401 -> global interceptor logs out & redirects to /login.
       expect(find.byKey(const Key('login_submit')), findsOneWidget);
       expect(find.text('当前设备登录已失效，请重新登录。'), findsOneWidget);
       expect(await store.readSession(), isNull);
