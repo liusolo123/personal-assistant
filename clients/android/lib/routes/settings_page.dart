@@ -277,7 +277,28 @@ class _SettingsPageState extends State<SettingsPage>
             child: ListView(
               padding: EdgeInsets.fromLTRB(16, safeTop + 72, 16, 48),
               children: [
-            Card(
+                Card(
+                  child: ListTile(
+                    key: const Key('settings_persona_entry'),
+                    leading: Icon(Icons.badge_outlined, color: p.focus),
+                    title: Text(
+                      '角色设定',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '称呼、回复风格与基础角色设定',
+                      style: TextStyle(color: p.muted, fontSize: 12.5),
+                    ),
+                    trailing: Icon(Icons.chevron_right, color: p.muted),
+                    onTap: () => context.push('/persona'),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Card(
               child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Column(

@@ -10,6 +10,7 @@ import '../models/voice_models.dart';
 import '../states/directory_state.dart';
 import '../states/voice_call_state.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/voice_transcript_bubble.dart';
 
 class VoiceCallPage extends StatefulWidget {
   const VoiceCallPage({
@@ -157,6 +158,7 @@ class _VoiceCallPageState extends State<VoiceCallPage>
   Widget build(BuildContext context) {
     final palette = AppTheme.paletteOf(context);
     final voice = context.watch<VoiceCallState>();
+    final assistantName = context.watch<DirectoryState>().assistantName;
 
     final signature = Object.hash(
       voice.transcripts.length,
@@ -391,32 +393,35 @@ class _VoiceCallPageState extends State<VoiceCallPage>
                           padding: const EdgeInsets.all(14),
                           children: [
                             for (final item in voice.transcripts)
-                              _TranscriptBubble(
+                              VoiceTranscriptBubble(
                                 role: item.role,
                                 text: item.text,
                                 interrupted: item.interrupted,
                                 live: false,
                                 palette: palette,
+                                assistantName: assistantName,
                               ),
                             if (voice.liveUserText != null &&
                                 voice.liveUserText!.isNotEmpty)
-                              _TranscriptBubble(
+                              VoiceTranscriptBubble(
                                 key: const Key('voice_live_user_subtitle'),
                                 role: VoiceSpeakerRole.user,
                                 text: voice.liveUserText!,
                                 interrupted: false,
                                 live: true,
                                 palette: palette,
+                                assistantName: assistantName,
                               ),
                             if (voice.liveAssistantText != null &&
                                 voice.liveAssistantText!.isNotEmpty)
-                              _TranscriptBubble(
+                              VoiceTranscriptBubble(
                                 key: const Key('voice_live_assistant_subtitle'),
                                 role: VoiceSpeakerRole.assistant,
                                 text: voice.liveAssistantText!,
                                 interrupted: false,
                                 live: true,
                                 palette: palette,
+                                assistantName: assistantName,
                               ),
                           ],
                         ),
@@ -563,67 +568,6 @@ class _VoiceWaveformOrb extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _TranscriptBubble extends StatelessWidget {
-  const _TranscriptBubble({
-    super.key,
-    required this.role,
-    required this.text,
-    required this.interrupted,
-    required this.live,
-    required this.palette,
-  });
-
-  final VoiceSpeakerRole role;
-  final String text;
-  final bool interrupted;
-  final bool live;
-  final AppPalette palette;
-
-  @override
-  Widget build(BuildContext context) {
-    final isUser = role == VoiceSpeakerRole.user;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Align(
-        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 280),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            color: isUser ? palette.tint : palette.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: live ? palette.focus : palette.line,
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                isUser ? '我' : '助理',
-                style: TextStyle(
-                  color: palette.muted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                interrupted ? '$text（已打断）' : text,
-                style: TextStyle(
-                  color: palette.ink,
-                  fontSize: 14,
-                  height: 1.4,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

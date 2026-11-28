@@ -1,8 +1,10 @@
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../routes/chat_page.dart';
 import '../routes/image_preview_page.dart';
 import '../routes/login_page.dart';
+import '../routes/persona_page.dart';
 import '../routes/settings_page.dart';
 import '../routes/voice_call_page.dart';
 import '../states/auth_state.dart';
@@ -49,6 +51,26 @@ GoRouter createRouter(AuthState authState) {
       GoRoute(
         path: '/settings',
         builder: (context, state) => const SettingsPage(),
+      ),
+      GoRoute(
+        path: '/persona',
+        pageBuilder: (context, state) {
+          return CustomTransitionPage<void>(
+            key: state.pageKey,
+            transitionDuration: const Duration(milliseconds: 260),
+            reverseTransitionDuration: const Duration(milliseconds: 220),
+            transitionsBuilder: (context, animation, secondaryAnimation, child) {
+              final position = animation.drive(
+                Tween<Offset>(
+                  begin: const Offset(1, 0),
+                  end: Offset.zero,
+                ).chain(CurveTween(curve: Curves.easeOutCubic)),
+              );
+              return SlideTransition(position: position, child: child);
+            },
+            child: const PersonaPage(),
+          );
+        },
       ),
       GoRoute(
         path: '/image-preview',

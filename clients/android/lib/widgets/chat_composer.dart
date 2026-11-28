@@ -21,6 +21,7 @@ class ChatComposer extends StatelessWidget {
     required this.hasShareBanner,
     required this.activeThreads,
     required this.currentThreadId,
+    required this.assistantName,
     required this.onChanged,
     required this.onSend,
     required this.onStop,
@@ -47,6 +48,7 @@ class ChatComposer extends StatelessWidget {
   final bool hasShareBanner;
   final List<ThreadRow> activeThreads;
   final String currentThreadId;
+  final String assistantName;
   final ValueChanged<String> onChanged;
   final VoidCallback onSend;
   final VoidCallback onStop;
@@ -539,7 +541,9 @@ class ChatComposer extends StatelessWidget {
                         textInputAction: TextInputAction.newline,
                         onChanged: onChanged,
                         decoration: InputDecoration(
-                          hintText: isRunning ? '输入消息将排队发送…' : '输入消息…',
+                          hintText: isRunning
+                              ? '输入消息将排队发送…'
+                              : '发消息给$assistantName…',
                           isDense: true,
                           contentPadding: const EdgeInsets.symmetric(
                             horizontal: 14,

@@ -5,7 +5,9 @@ import '../common/app_theme.dart';
 import '../common/attachment_utils.dart';
 import '../common/formatters.dart';
 import '../models/chat_models.dart';
+import '../models/persona_models.dart';
 import 'markdown_math_view.dart';
+import 'persona_draft_card.dart';
 
 class MessageTurnView extends StatelessWidget {
   const MessageTurnView({
@@ -25,6 +27,11 @@ class MessageTurnView extends StatelessWidget {
     required this.onOpenOutput,
     required this.onShareOutput,
     required this.onDeleteOutput,
+    this.assistantName = '助理',
+    this.personaDraft,
+    this.personaSnapshot,
+    this.onConfirmPersonaDraft,
+    this.confirmingPersonaDraft = false,
   });
 
   final ChatRequest request;
@@ -42,6 +49,11 @@ class MessageTurnView extends StatelessWidget {
   final void Function(OutputFileItem file) onOpenOutput;
   final void Function(OutputFileItem file) onShareOutput;
   final void Function(OutputFileItem file) onDeleteOutput;
+  final String assistantName;
+  final PersonaDraft? personaDraft;
+  final PersonaSnapshot? personaSnapshot;
+  final Future<void> Function()? onConfirmPersonaDraft;
+  final bool confirmingPersonaDraft;
 
   void _copyText(BuildContext context, String text) {
     Clipboard.setData(ClipboardData(text: text));
@@ -74,7 +86,8 @@ class MessageTurnView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!request.isProactive) _buildUserSection(context, p),
+          if (!request.isProactive && !request.isPersonaOnboarding)
+            _buildUserSection(context, p),
           if (request.insertions.isNotEmpty) ...[
             const SizedBox(height: 8),
             for (final ins in request.insertions)
@@ -135,6 +148,7 @@ class MessageTurnView extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Container(
+          key: Key('user_message_${request.requestId}'),
           constraints: const BoxConstraints(maxWidth: 340),
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
           decoration: BoxDecoration(
@@ -386,6 +400,16 @@ class MessageTurnView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Text(
+            assistantName,
+            key: Key('assistant_message_label_${request.requestId}'),
+            style: TextStyle(
+              color: p.muted,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
           if (request.proactive != null) ...[
             Row(
               children: [
@@ -465,6 +489,15 @@ class MessageTurnView extends StatelessWidget {
                     child: _buildOutputCard(p, output),
                   ),
               ],
+            ),
+          ],
+          if (personaDraft != null) ...[
+            const SizedBox(height: 10),
+            PersonaDraftCard(
+              draft: personaDraft!,
+              snapshot: personaSnapshot,
+              confirming: confirmingPersonaDraft,
+              onConfirm: onConfirmPersonaDraft ?? () async {},
             ),
           ],
           if (request.status == 'failed' ||

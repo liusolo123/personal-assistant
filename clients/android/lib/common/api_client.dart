@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../models/auth_session.dart';
 import '../models/chat_models.dart';
 import '../models/device_info.dart';
+import '../models/persona_models.dart';
 import '../models/thread_models.dart';
 import '../models/voice_models.dart';
 import 'alarm_mirror.dart';
@@ -17,6 +18,7 @@ class ApiException implements Exception {
     this.retryAfterSeconds,
     this.code,
     this.hasText,
+    this.fieldErrors,
   });
 
   final String message;
@@ -24,6 +26,9 @@ class ApiException implements Exception {
   final int? retryAfterSeconds;
   final String? code;
   final bool? hasText;
+
+  /// Field-level validation messages returned by the server, keyed by field name.
+  final Map<String, String>? fieldErrors;
 
   @override
   String toString() => message;
@@ -209,6 +214,60 @@ class ApiClient {
       if (e.response?.statusCode == 404 || e.response?.statusCode == 503) {
         return const VoiceStatus();
       }
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<PersonaSnapshot> getPersona() async {
+    try {
+      final response =
+          await _dio.get<Map<String, dynamic>>('/api/client/v1/persona');
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的角色设定。');
+      }
+      return PersonaSnapshot.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<PersonaSnapshot> savePersona(
+    PersonaFields fields, {
+    int? version,
+  }) async {
+    try {
+      final response = await _dio.put<Map<String, dynamic>>(
+        '/api/client/v1/persona',
+        data: {
+          ...fields.toJson(),
+          'version': ?version,
+        },
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的角色设定。');
+      }
+      return PersonaSnapshot.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<PersonaSnapshot> confirmPersonaDraft(String draftId) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/client/v1/persona/drafts/${Uri.encodeComponent(draftId)}/confirm',
+        data: const <String, dynamic>{},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的角色设定。');
+      }
+      return PersonaSnapshot.fromJson(data);
+    } on DioException catch (e) {
       throw _mapDioException(e);
     }
   }
@@ -579,6 +638,7 @@ class ApiClient {
     String? serverMessage;
     String? errorCode;
     bool? hasText;
+    Map<String, String>? fieldErrors;
     if (data is Map) {
       if (data['error'] is String) {
         serverMessage = (data['error'] as String).trim();
@@ -588,6 +648,16 @@ class ApiClient {
       }
       if (data['hasText'] is bool) {
         hasText = data['hasText'] as bool;
+      }
+      final rawFields = data['fields'];
+      if (rawFields is Map) {
+        final mapped = <String, String>{};
+        for (final entry in rawFields.entries) {
+          if (entry.key is String && entry.value is String) {
+            mapped[entry.key as String] = entry.value as String;
+          }
+        }
+        if (mapped.isNotEmpty) fieldErrors = mapped;
       }
     }
     int? retryAfter;
@@ -614,6 +684,7 @@ class ApiClient {
         statusCode: status,
         code: errorCode,
         hasText: hasText,
+        fieldErrors: fieldErrors,
       );
     }
 

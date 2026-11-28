@@ -191,6 +191,7 @@ class ChatRequest {
     this.errorCode,
     this.errorSummary,
     this.proactive,
+    this.displayKind,
     this.userText,
     this.replies = const [],
     this.insertions = const [],
@@ -207,6 +208,10 @@ class ChatRequest {
   final String? errorCode;
   final String? errorSummary;
   final ProactiveMessageMeta? proactive;
+
+  /// Marks a turn the assistant wrote itself with no user message, such as the
+  /// one-time persona onboarding guide.
+  final String? displayKind;
   final String? userText;
   final List<ReplyPart> replies;
   final List<InsertionItem> insertions;
@@ -214,6 +219,7 @@ class ChatRequest {
   final List<OutputFileItem> outputs;
 
   bool get isProactive => proactive != null;
+  bool get isPersonaOnboarding => displayKind == 'persona_onboarding';
   bool get isQueued => status == 'queued';
   bool get isRunning => status == 'running';
   bool get isResendable =>
@@ -236,6 +242,7 @@ class ChatRequest {
       errorCode: errorCode,
       errorSummary: errorSummary,
       proactive: proactive,
+      displayKind: displayKind,
       userText: userText,
       replies: replies,
       insertions: insertions,
@@ -266,6 +273,7 @@ class ChatRequest {
       proactive: rawProactive is Map<String, dynamic>
           ? ProactiveMessageMeta.fromJson(rawProactive)
           : null,
+      displayKind: json['displayKind'] as String?,
       userText: userText,
       replies: rawReplies is List
           ? rawReplies
@@ -304,6 +312,7 @@ class ChatRequest {
     if (errorCode != null) 'errorCode': errorCode,
     if (errorSummary != null) 'errorSummary': errorSummary,
     if (proactive != null) 'proactive': proactive!.toJson(),
+    if (displayKind != null) 'displayKind': displayKind,
     'user': {'text': userText},
     'replies': replies.map((r) => r.toJson()).toList(growable: false),
     if (insertions.isNotEmpty)

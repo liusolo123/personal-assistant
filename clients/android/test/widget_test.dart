@@ -380,6 +380,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(settingsState.themeMode, ThemeMode.dark);
 
+      // Let earlier settings snackbars time out; they can cover the switches.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
       // Toggle realtime push and DND switches.
       await tester.scrollUntilVisible(
         find.byKey(const Key('dnd_switch')),

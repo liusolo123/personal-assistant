@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../common/api_client.dart';
 import '../common/cache_db.dart';
 import '../common/sse_client.dart';
+import '../models/persona_models.dart';
 import '../models/thread_models.dart';
 import '../models/voice_models.dart';
 import 'auth_state.dart';
@@ -36,12 +37,21 @@ class DirectoryState extends ChangeNotifier {
   PublicModelsState _models = const PublicModelsState();
   NotificationSummary _notifications = const NotificationSummary();
   VoiceStatus _voiceStatus = const VoiceStatus();
+  PersonaSnapshot? _persona;
 
   SseConnectionState get connectionState => _connectionState;
   List<ThreadRow> get threads => _threads;
   PublicModelsState get models => _models;
   NotificationSummary get notifications => _notifications;
   VoiceStatus get voiceStatus => _voiceStatus;
+  PersonaSnapshot? get persona => _persona;
+
+  /// The label shown for the assistant in UI copy: the custom name, or the
+  /// generic「助理」 when the account has not set one.
+  String get assistantName {
+    final custom = _persona?.fields.assistantName.trim() ?? '';
+    return custom.isEmpty ? '助理' : custom;
+  }
 
   List<ThreadRow> get activeThreads {
     final main = _threads.where((t) => t.isMain).toList();
@@ -90,6 +100,7 @@ class DirectoryState extends ChangeNotifier {
       _models = const PublicModelsState();
       _notifications = const NotificationSummary();
       _voiceStatus = const VoiceStatus();
+      _persona = null;
       _connectionState = SseConnectionState.disconnected;
       notifyListeners();
       return;
@@ -170,6 +181,10 @@ class DirectoryState extends ChangeNotifier {
               _models = PublicModelsState.fromJson(rawModels);
               unawaited(_cache.saveModels(accountKey, _models));
             }
+            final rawPersona = decoded['persona'];
+            if (rawPersona is Map<String, dynamic>) {
+              _persona = PersonaSnapshot.fromJson(rawPersona);
+            }
             _notifications = NotificationSummary.fromJson(decoded);
             notifyListeners();
             onTasksChanged?.call();
@@ -191,6 +206,11 @@ class DirectoryState extends ChangeNotifier {
             unawaited(_cache.saveModels(accountKey, _models));
             notifyListeners();
           }
+        case 'persona':
+          if (decoded is Map<String, dynamic>) {
+            _persona = PersonaSnapshot.fromJson(decoded);
+            notifyListeners();
+          }
         case 'notifications_summary':
           if (decoded is Map<String, dynamic>) {
             _notifications = NotificationSummary.fromJson(decoded);
@@ -204,19 +224,31 @@ class DirectoryState extends ChangeNotifier {
     }
   }
 
+  /// Applies one decoded aggregate event to the current account's visible state.
+  void applyClientEvent(SseEvent event) {
+    final accountKey = _activeAccountKey;
+    if (accountKey == null) return;
+    _handleSseEvent(accountKey, event);
+  }
+
   Future<void> refreshAll() async {
     final accountKey = _activeAccountKey;
     if (accountKey == null) return;
     try {
-      final results = await Future.wait<Object>([
+      final results = await Future.wait<Object?>([
         _authState.api.listThreads(),
         _authState.api.getModels(),
         _authState.api.getNotifications(),
+        _fetchPersona(),
       ]);
       if (_activeAccountKey != accountKey) return;
       _threads = results[0] as List<ThreadRow>;
       _models = results[1] as PublicModelsState;
       _notifications = results[2] as NotificationSummary;
+      final persona = results[3] as PersonaSnapshot?;
+      if (persona != null) {
+        _persona = persona;
+      }
       unawaited(_cache.saveThreads(accountKey, _threads));
       unawaited(_cache.saveModels(accountKey, _models));
       notifyListeners();
@@ -224,6 +256,41 @@ class DirectoryState extends ChangeNotifier {
     } on ApiException {
       // Offline or transient failure: keep cached data visible.
     }
+  }
+
+  Future<PersonaSnapshot?> _fetchPersona() async {
+    try {
+      return await _authState.api.getPersona();
+    } on ApiException {
+      return null;
+    }
+  }
+
+  /// Reloads the persona snapshot; keeps the previous one on transient failure.
+  Future<void> refreshPersona() async {
+    final accountKey = _activeAccountKey;
+    if (accountKey == null) return;
+    final persona = await _fetchPersona();
+    if (_activeAccountKey != accountKey || persona == null) return;
+    _persona = persona;
+    notifyListeners();
+  }
+
+  Future<PersonaSnapshot> savePersona(PersonaFields fields) async {
+    final updated = await _authState.api.savePersona(
+      fields,
+      version: _persona?.version,
+    );
+    _persona = updated;
+    notifyListeners();
+    return updated;
+  }
+
+  Future<PersonaSnapshot> confirmPersonaDraft(String draftId) async {
+    final updated = await _authState.api.confirmPersonaDraft(draftId);
+    _persona = updated;
+    notifyListeners();
+    return updated;
   }
 
   Future<String> createThread(String title) async {

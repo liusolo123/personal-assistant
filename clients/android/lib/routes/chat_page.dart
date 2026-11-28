@@ -16,6 +16,7 @@ import '../common/attachment_utils.dart';
 import '../common/native_bridge.dart';
 import '../common/sse_client.dart';
 import '../models/chat_models.dart';
+import '../models/persona_models.dart';
 import '../routes/image_preview_page.dart';
 import '../states/chat_state.dart';
 import '../states/directory_state.dart';
@@ -52,6 +53,7 @@ class _ChatPageState extends State<ChatPage>
   double _lastBottomInset = 0;
   bool _pendingPreserveShareOnSwitch = false;
   String? _pendingShareDraftText;
+  String? _confirmingDraftId;
 
   bool get _isDrawerOpen => _drawerController.value > 0.5;
 
@@ -418,6 +420,39 @@ class _ChatPageState extends State<ChatPage>
     unawaited(directoryState.markThreadRead(widget.threadId));
   }
 
+  void _handleOpenPersona() {
+    FocusScope.of(context).unfocus();
+    context.push('/persona');
+  }
+
+  Future<void> _confirmPersonaDraft(PersonaDraft draft) async {
+    if (_confirmingDraftId != null) return;
+    final directory = context.read<DirectoryState>();
+    setState(() {
+      _confirmingDraftId = draft.id;
+    });
+    try {
+      await directory.confirmPersonaDraft(draft.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('角色设定已保存')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
+      if (e.statusCode == 409) {
+        unawaited(directory.refreshPersona());
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _confirmingDraftId = null;
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppTheme.paletteOf(context);
@@ -428,6 +463,7 @@ class _ChatPageState extends State<ChatPage>
     final title = currentThread?.title ??
         (widget.threadId == AppConfig.mainThreadId ? '主会话' : '旁聊');
     final isArchived = currentThread?.isArchived ?? false;
+    final persona = directory.persona;
     final showVoiceCallButton = directory.voiceStatus.enabled && !isArchived;
 
     final unreadCount = directory.notifications.unreadFor(widget.threadId);
@@ -676,6 +712,7 @@ class _ChatPageState extends State<ChatPage>
                       final reqIndex = chat.hasMore ? index - 1 : index;
                       final req = chat.requests[reqIndex];
                       final canPromote = req.isQueued && canPromoteBase;
+                      final personaDraft = persona?.draftForRequest(req.requestId);
                       return MessageTurnView(
                         key: ValueKey(req.requestId),
                         request: req,
@@ -688,6 +725,14 @@ class _ChatPageState extends State<ChatPage>
                         authHeaders: chat.authHeaders(),
                         attachmentUrlBuilder: chat.attachmentUrl,
                         isFileBusy: chat.isFileBusy,
+                        assistantName: directory.assistantName,
+                        personaDraft: personaDraft,
+                        personaSnapshot: persona,
+                        onConfirmPersonaDraft: personaDraft == null
+                            ? null
+                            : () => _confirmPersonaDraft(personaDraft),
+                        confirmingPersonaDraft: personaDraft != null &&
+                            _confirmingDraftId == personaDraft.id,
                         onPreviewImage: (file) {
                           context.push(
                             '/image-preview',
@@ -709,7 +754,7 @@ class _ChatPageState extends State<ChatPage>
                 Positioned(
                   top: safeTop + 10,
                   left: 72,
-                  right: showVoiceCallButton ? 72 : 14,
+                  right: showVoiceCallButton ? 130 : 72,
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: FloatingGlassSurface(
@@ -783,6 +828,23 @@ class _ChatPageState extends State<ChatPage>
                     ),
                   ),
                 ),
+                Positioned(
+                  top: safeTop + 10,
+                  right: showVoiceCallButton ? 72 : 14,
+                  child: FloatingGlassSurface(
+                    borderRadius: BorderRadius.circular(24),
+                    width: 48,
+                    height: 48,
+                    tooltip: '角色设定',
+                    buttonKey: const Key('open_persona_button'),
+                    onTap: _handleOpenPersona,
+                    child: Icon(
+                      Icons.badge_outlined,
+                      size: 22,
+                      color: palette.ink,
+                    ),
+                  ),
+                ),
                 if (showVoiceCallButton)
                   Positioned(
                     top: safeTop + 10,
@@ -849,6 +911,7 @@ class _ChatPageState extends State<ChatPage>
             hasShareBanner: chat.hasShareBanner,
             activeThreads: directory.activeThreads,
             currentThreadId: widget.threadId,
+            assistantName: directory.assistantName,
             onChanged: chat.saveDraftDebounced,
             onSend: _handleSend,
             onStop: chat.stopActiveReply,
