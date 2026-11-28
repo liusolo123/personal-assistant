@@ -16,8 +16,10 @@ import { openPiSession } from "../../src/main-thread/pi-session.ts";
 import { ThreadDirectory } from "../../src/main-thread/thread-directory.ts";
 import { messageText } from "../../src/main-thread/transcript.ts";
 import { readTurnContext, stripTurnContextText } from "../../src/main-thread/turn-context.ts";
+import { markPersonaInitialized } from "../persona-support.ts";
 
 const [, , dataDir, scenario] = process.argv;
+markPersonaInitialized(dataDir);
 let now = Date.parse(process.argv[4] ?? "2026-11-22T16:30:00Z");
 const sessions = new Map<string, AgentSession>();
 const pauses = new Map<string, () => void>();

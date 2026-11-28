@@ -1,4 +1,5 @@
-// Describes the user's assistant persona and the independent, versioned store behind it.
+// Describes the user's assistant persona, its drafts, and the independent, versioned store behind them.
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -37,6 +38,23 @@ export type Persona = PersonaFields & {
 	onboardingPromptedAt: number | null;
 };
 
+export type PersonaDraftStatus = "pending" | "confirmed" | "superseded" | "cancelled";
+
+/** Why a draft stopped being pending; `null` while pending or after confirmation. */
+export type PersonaDraftReason = "manual_save" | "replaced" | "cancelled" | null;
+
+export type PersonaDraft = {
+	id: string;
+	threadId: string;
+	requestId: string | null;
+	fields: PersonaFields;
+	keepDefault: boolean;
+	status: PersonaDraftStatus;
+	reason: PersonaDraftReason;
+	createdAt: number;
+	resolvedAt: number | null;
+};
+
 export type PersonaSnapshot = PersonaFields & {
 	initialized: boolean;
 	version: number;
@@ -44,23 +62,31 @@ export type PersonaSnapshot = PersonaFields & {
 	presets: typeof stylePresetMeta;
 	limits: typeof personaLimits;
 	defaultAssistantName: typeof defaultAssistantName;
+	drafts: PersonaDraft[];
 };
 
 export type PersonaInput =
 	| { ok: true; fields: PersonaFields; version: number | undefined }
 	| { ok: false; fields: Record<string, string> };
 
-const emptyPersona: Persona = {
-	userAddress: "",
-	assistantName: "",
-	stylePresets: [],
-	styleNotes: "",
-	basePersona: "",
-	initialized: false,
-	version: 0,
-	updatedAt: null,
-	onboardingPromptedAt: null,
-};
+type PersonaState = Persona & { drafts: PersonaDraft[] };
+
+const resolvedDraftLimit = 10;
+
+export function emptyPersonaFields(): PersonaFields {
+	return { userAddress: "", assistantName: "", stylePresets: [], styleNotes: "", basePersona: "" };
+}
+
+function emptyState(): PersonaState {
+	return {
+		...emptyPersonaFields(),
+		initialized: false,
+		version: 0,
+		updatedAt: null,
+		onboardingPromptedAt: null,
+		drafts: [],
+	};
+}
 
 function isStylePreset(value: unknown): value is StylePresetId {
 	return stylePresetMeta.some(({ id }) => id === value);
@@ -138,7 +164,7 @@ export class PersonaStore {
 	readonly #path: string;
 	readonly #now: () => number;
 	readonly #listeners = new Set<() => void>();
-	#state: Persona;
+	#state: PersonaState;
 
 	constructor(dir: string, now: () => number = Date.now) {
 		this.#path = join(dir, "persona.json");
@@ -147,30 +173,129 @@ export class PersonaStore {
 	}
 
 	snapshot(): PersonaSnapshot {
-		const { onboardingPromptedAt: _promptedAt, ...fields } = this.#state;
+		const {
+			userAddress,
+			assistantName,
+			stylePresets,
+			styleNotes,
+			basePersona,
+			initialized,
+			version,
+			updatedAt,
+			drafts,
+		} = this.#state;
 		return {
-			...fields,
+			userAddress,
+			assistantName,
+			stylePresets: [...stylePresets],
+			styleNotes,
+			basePersona,
+			initialized,
+			version,
+			updatedAt,
 			presets: stylePresetMeta,
 			limits: personaLimits,
 			defaultAssistantName,
+			drafts: drafts.map(cloneDraft),
 		};
+	}
+
+	/** Whether the one-time onboarding message is still owed; does not reserve it. */
+	pendingOnboarding(): boolean {
+		return !this.#state.initialized && this.#state.onboardingPromptedAt === null;
+	}
+
+	/** Marks the one-time onboarding message as written; only the first caller wins (ADR 0040). */
+	claimOnboarding(): boolean {
+		if (this.#state.initialized || this.#state.onboardingPromptedAt !== null) return false;
+		this.#commit({ ...this.#state, onboardingPromptedAt: this.#now() });
+		return true;
+	}
+
+	submitDraft(input: {
+		threadId: string;
+		requestId: string | null;
+		fields: PersonaFields;
+		keepDefault: boolean;
+	}): { kind: "created"; draft: PersonaDraft } | { kind: "locked" } {
+		if (this.#state.initialized) return { kind: "locked" };
+		const now = this.#now();
+		const drafts = this.#state.drafts.map((draft) =>
+			draft.status === "pending"
+				? { ...draft, status: "superseded" as const, reason: "replaced" as const, resolvedAt: now }
+				: draft,
+		);
+		const draft: PersonaDraft = {
+			id: randomUUID(),
+			threadId: input.threadId,
+			requestId: input.requestId,
+			fields: cloneFields(input.fields),
+			keepDefault: input.keepDefault,
+			status: "pending",
+			reason: null,
+			createdAt: now,
+			resolvedAt: null,
+		};
+		this.#commit({ ...this.#state, drafts: pruneDrafts([...drafts, draft]) });
+		this.#notify();
+		return { kind: "created", draft: cloneDraft(draft) };
 	}
 
 	save(fields: PersonaFields, version?: number): { kind: "saved" | "conflict"; snapshot: PersonaSnapshot } {
 		if (version !== undefined && version !== this.#state.version) {
 			return { kind: "conflict", snapshot: this.snapshot() };
 		}
-		const next: Persona = {
-			...fields,
+		this.#applyInitialized(fields, "manual_save");
+		return { kind: "saved", snapshot: this.snapshot() };
+	}
+
+	confirmDraft(
+		id: string,
+	):
+		| { kind: "confirmed"; snapshot: PersonaSnapshot }
+		| { kind: "locked" | "missing" | "conflict"; snapshot: PersonaSnapshot } {
+		if (this.#state.initialized) return { kind: "locked", snapshot: this.snapshot() };
+		const draft = this.#state.drafts.find((item) => item.id === id);
+		if (!draft) return { kind: "missing", snapshot: this.snapshot() };
+		if (draft.status !== "pending") return { kind: "conflict", snapshot: this.snapshot() };
+		const now = this.#now();
+		const drafts = this.#state.drafts.map((item) => {
+			if (item.id === id) return { ...item, status: "confirmed" as const, reason: null, resolvedAt: now };
+			return item.status === "pending"
+				? { ...item, status: "superseded" as const, reason: "replaced" as const, resolvedAt: now }
+				: item;
+		});
+		const fields = draft.keepDefault ? emptyPersonaFields() : draft.fields;
+		this.#commit({
+			...this.#state,
+			...cloneFields(fields),
 			initialized: true,
 			version: this.#state.version + 1,
-			updatedAt: this.#now(),
-			onboardingPromptedAt: this.#state.onboardingPromptedAt,
-		};
-		this.#write(next);
-		this.#state = next;
-		for (const listener of this.#listeners) listener();
-		return { kind: "saved", snapshot: this.snapshot() };
+			updatedAt: now,
+			drafts,
+		});
+		this.#notify();
+		return { kind: "confirmed", snapshot: this.snapshot() };
+	}
+
+	cancelDraft(
+		id: string,
+	):
+		| { kind: "cancelled"; snapshot: PersonaSnapshot }
+		| { kind: "locked" | "missing" | "conflict"; snapshot: PersonaSnapshot } {
+		if (this.#state.initialized) return { kind: "locked", snapshot: this.snapshot() };
+		const draft = this.#state.drafts.find((item) => item.id === id);
+		if (!draft) return { kind: "missing", snapshot: this.snapshot() };
+		if (draft.status !== "pending") return { kind: "conflict", snapshot: this.snapshot() };
+		const now = this.#now();
+		const drafts = this.#state.drafts.map((item) =>
+			item.id === id
+				? { ...item, status: "cancelled" as const, reason: "cancelled" as const, resolvedAt: now }
+				: item,
+		);
+		this.#commit({ ...this.#state, drafts });
+		this.#notify();
+		return { kind: "cancelled", snapshot: this.snapshot() };
 	}
 
 	subscribe(listener: () => void): () => void {
@@ -178,23 +303,43 @@ export class PersonaStore {
 		return () => this.#listeners.delete(listener);
 	}
 
-	#load(): Persona {
-		if (!existsSync(this.#path)) return emptyPersona;
+	#applyInitialized(fields: PersonaFields, reason: "manual_save"): void {
+		const now = this.#now();
+		const drafts = this.#state.drafts.map((draft) =>
+			draft.status === "pending" ? { ...draft, status: "superseded" as const, reason, resolvedAt: now } : draft,
+		);
+		this.#commit({
+			...this.#state,
+			...cloneFields(fields),
+			initialized: true,
+			version: this.#state.version + 1,
+			updatedAt: now,
+			drafts,
+		});
+		this.#notify();
+	}
+
+	#commit(next: PersonaState): void {
+		this.#write(next);
+		this.#state = next;
+	}
+
+	#notify(): void {
+		for (const listener of this.#listeners) listener();
+	}
+
+	#load(): PersonaState {
+		if (!existsSync(this.#path)) return emptyState();
 		let parsed: Record<string, unknown>;
 		try {
 			const value = JSON.parse(readFileSync(this.#path, "utf8")) as unknown;
-			if (!value || typeof value !== "object" || Array.isArray(value)) return emptyPersona;
+			if (!value || typeof value !== "object" || Array.isArray(value)) return emptyState();
 			parsed = value as Record<string, unknown>;
 		} catch {
-			return emptyPersona;
+			return emptyState();
 		}
-		const presets = Array.isArray(parsed.stylePresets) ? parsed.stylePresets.filter(isStylePreset) : [];
 		return {
-			userAddress: storedText(parsed.userAddress, personaLimits.userAddress),
-			assistantName: storedText(parsed.assistantName, personaLimits.assistantName),
-			stylePresets: [...new Set(presets)].slice(0, personaLimits.stylePresets),
-			styleNotes: storedText(parsed.styleNotes, personaLimits.styleNotes),
-			basePersona: storedText(parsed.basePersona, personaLimits.basePersona),
+			...storedFields(parsed),
 			initialized: parsed.initialized === true,
 			version:
 				typeof parsed.version === "number" && Number.isSafeInteger(parsed.version) && parsed.version >= 0
@@ -202,12 +347,68 @@ export class PersonaStore {
 					: 0,
 			updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : null,
 			onboardingPromptedAt: typeof parsed.onboardingPromptedAt === "number" ? parsed.onboardingPromptedAt : null,
+			drafts: Array.isArray(parsed.drafts) ? parsed.drafts.flatMap(storedDraft) : [],
 		};
 	}
 
-	#write(state: Persona): void {
+	#write(state: PersonaState): void {
 		const tmp = `${this.#path}.tmp`;
 		writeFileSync(tmp, `${JSON.stringify(state)}\n`, { mode: 0o600, flush: true });
 		renameSync(tmp, this.#path);
 	}
+}
+
+function storedFields(value: Record<string, unknown>): PersonaFields {
+	const presets = Array.isArray(value.stylePresets) ? value.stylePresets.filter(isStylePreset) : [];
+	return {
+		userAddress: storedText(value.userAddress, personaLimits.userAddress),
+		assistantName: storedText(value.assistantName, personaLimits.assistantName),
+		stylePresets: [...new Set(presets)].slice(0, personaLimits.stylePresets),
+		styleNotes: storedText(value.styleNotes, personaLimits.styleNotes),
+		basePersona: storedText(value.basePersona, personaLimits.basePersona),
+	};
+}
+
+function storedDraft(value: unknown): PersonaDraft[] {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+	const raw = value as Record<string, unknown>;
+	if (typeof raw.id !== "string" || typeof raw.threadId !== "string") return [];
+	const status: PersonaDraftStatus =
+		raw.status === "confirmed" || raw.status === "superseded" || raw.status === "cancelled" ? raw.status : "pending";
+	const reason: PersonaDraftReason =
+		raw.reason === "manual_save" || raw.reason === "replaced" || raw.reason === "cancelled" ? raw.reason : null;
+	return [
+		{
+			id: raw.id,
+			threadId: raw.threadId,
+			requestId: typeof raw.requestId === "string" ? raw.requestId : null,
+			fields: storedFields(
+				raw.fields && typeof raw.fields === "object" && !Array.isArray(raw.fields)
+					? (raw.fields as Record<string, unknown>)
+					: {},
+			),
+			keepDefault: raw.keepDefault === true,
+			status,
+			reason,
+			createdAt: typeof raw.createdAt === "number" ? raw.createdAt : 0,
+			resolvedAt: typeof raw.resolvedAt === "number" ? raw.resolvedAt : null,
+		},
+	];
+}
+
+function pruneDrafts(drafts: PersonaDraft[]): PersonaDraft[] {
+	const resolved = drafts.filter(({ status }) => status !== "pending").slice(-resolvedDraftLimit);
+	const keep = new Set([
+		...resolved.map(({ id }) => id),
+		...drafts.filter(({ status }) => status === "pending").map(({ id }) => id),
+	]);
+	return drafts.filter(({ id }) => keep.has(id));
+}
+
+function cloneFields(fields: PersonaFields): PersonaFields {
+	return { ...fields, stylePresets: [...fields.stylePresets] };
+}
+
+function cloneDraft(draft: PersonaDraft): PersonaDraft {
+	return { ...draft, fields: cloneFields(draft.fields) };
 }

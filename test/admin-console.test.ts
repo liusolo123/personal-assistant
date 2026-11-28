@@ -14,6 +14,7 @@ import { listenSharedWeb } from "../src/main-thread/shared-web.ts";
 import { SharedWebAuthStore } from "../src/main-thread/shared-web-auth-store.ts";
 import { ThreadDirectory } from "../src/main-thread/thread-directory.ts";
 import { Browser, CHROMIUM } from "./browser-support.ts";
+import { markPersonaInitialized } from "./persona-support.ts";
 
 const origin = "https://assistant.example.test";
 const adminPass = "assistant-admin-pass-123";
@@ -834,6 +835,7 @@ async function startSharedApp(
 
 	for (const username of ["assistant", "lxy"]) {
 		const dataDir = join(root, username);
+		markPersonaInitialized(dataDir);
 		let modelSelection: string | undefined;
 		if (username === "assistant" && options.bootstrapAssistant) {
 			const boot = options.bootstrapAssistant;

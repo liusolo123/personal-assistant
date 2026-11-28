@@ -23,6 +23,7 @@ import { listenSharedWeb } from "../src/main-thread/shared-web.ts";
 import { SharedWebAuthStore } from "../src/main-thread/shared-web-auth-store.ts";
 import { ThreadDirectory } from "../src/main-thread/thread-directory.ts";
 import { Browser, CHROMIUM } from "./browser-support.ts";
+import { markPersonaInitialized } from "./persona-support.ts";
 
 type OutputItem = { id: string; name: string; format: "md" | "html" | "pdf"; size: number; deleted: boolean };
 type Snapshot = {
@@ -50,6 +51,7 @@ const realTypst = findRealTypst();
 
 async function tempDir(t: TestContext, prefix = "assistant-outputs-"): Promise<string> {
 	const dir = await mkdtemp(join(tmpdir(), prefix));
+	markPersonaInitialized(dir);
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	return dir;
 }

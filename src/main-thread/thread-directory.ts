@@ -17,7 +17,9 @@ import { type EffectiveUserPolicy, ModelPolicyManager, readBootstrapModel } from
 import { outputTool } from "./output-tool.ts";
 import type { TypstConfig } from "./output-typst.ts";
 import { personaContext } from "./persona-context.ts";
+import { personaOnboardingText } from "./persona-prompt.ts";
 import { PersonaStore } from "./persona-store.ts";
+import { personaDraftTool } from "./persona-tool.ts";
 import { openPiSession } from "./pi-session.ts";
 import { ProactiveRunner, type ProactiveRunnerOptions } from "./proactive-runner.ts";
 import { type ProactiveNotification, ProactiveStore } from "./proactive-store.ts";
@@ -72,6 +74,7 @@ type Options = {
 		output: ReturnType<typeof outputTool>,
 		scheduledJobs: ReturnType<typeof scheduledJobsTool> | undefined,
 		persona: ReturnType<typeof personaContext>,
+		personaDraft: ReturnType<typeof personaDraftTool>,
 	) => Promise<AgentSession>;
 };
 
@@ -96,6 +99,7 @@ export class ThreadDirectory {
 	#goals: GoalStore | undefined;
 	#models: ModelPolicyManager | undefined;
 	#persona: PersonaStore;
+	#onboarding: Promise<void> | undefined;
 	#proactive: ProactiveStore;
 	#proactiveRunner: ProactiveRunner;
 	#closing = false;
@@ -252,6 +256,27 @@ export class ThreadDirectory {
 
 	subscribeToPersona(listener: () => void): () => void {
 		return this.#persona.subscribe(listener);
+	}
+
+	/** Writes the one-time onboarding message before the main snapshot; at most one caller claims it (ADR 0040). */
+	async ensurePersonaOnboarding(): Promise<void> {
+		const persona = this.persona;
+		if (!persona || !persona.pendingOnboarding()) return;
+		// Serialize concurrent snapshot/SSE loads so at most one guide is ever appended in this process.
+		this.#onboarding ??= (async () => {
+			const main = await this.thread("main");
+			// Appending during an active turn would interleave with its transcript entries; the next load retries.
+			if (!main || main.busy) return;
+			if (!persona.claimOnboarding()) return;
+			main.appendPersonaOnboarding(`persona-onboarding-${randomUUID()}`, personaOnboardingText);
+		})()
+			.catch((error: unknown) => {
+				console.error("assistant: persona onboarding message could not be written", error);
+			})
+			.finally(() => {
+				this.#onboarding = undefined;
+			});
+		await this.#onboarding;
 	}
 
 	subscribeToModels(listener: () => void): () => void {
@@ -485,6 +510,7 @@ export class ThreadDirectory {
 						const context = memoryContext(memoryStore, () => worker?.memoryAccess);
 						const memory = { extension: context.extension, tool: memoryTool(memoryStore, context, source) };
 						const persona = personaContext(this.#persona);
+						const personaDraft = personaDraftTool(this.#persona, id, () => worker?.activeInput?.requestId);
 						const goals = goalTools(
 							this.#goals,
 							id,
@@ -546,6 +572,7 @@ export class ThreadDirectory {
 								output,
 								scheduledJobs,
 								persona,
+								personaDraft,
 							);
 						const workspace = workspaceDir ? workspaceTools(workspaceDir, () => worker?.workspaceAccess) : [];
 						const fetch =
@@ -561,6 +588,7 @@ export class ThreadDirectory {
 							...workspace,
 							...search,
 							output,
+							personaDraft,
 							...(fetch ? [fetch] : []),
 						];
 						const resolved = this.#models?.resolveSelection(null, null);

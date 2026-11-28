@@ -18,6 +18,7 @@ import { maxActiveJobs, maxRunsPerJob, ProactiveStore } from "../src/main-thread
 import { scheduledJobsTool } from "../src/main-thread/proactive-tool.ts";
 import { ThreadDirectory } from "../src/main-thread/thread-directory.ts";
 import { Browser, CHROMIUM } from "./browser-support.ts";
+import { markPersonaInitialized } from "./persona-support.ts";
 
 function fakeSession(manager: SessionManager, onPrompt: (text: string) => Promise<string> | string): AgentSession {
 	const listeners = new Set<(event: unknown) => void>();
@@ -216,6 +217,7 @@ describe("proactive store caps and conversational tool", () => {
 describe("proactive runner, HTTP API, notifications, and persistence", () => {
 	test("runs direct reminders, agent runs with dedup reference, retries, grace window, manual run, and long-reply notifications", async (t) => {
 		const dir = await mkdtemp(join(tmpdir(), "assistant-proactive-e2e-"));
+		markPersonaInitialized(dir);
 		t.after(() => rm(dir, { recursive: true, force: true }));
 
 		let nowMs = parseOnceRunAt("2026-11-26T16:59", "Asia/Shanghai") as number;
@@ -412,6 +414,7 @@ describe("proactive runner, HTTP API, notifications, and persistence", () => {
 describe("tasks page browser E2E", { skip: !CHROMIUM && "CHROMIUM_BIN not available" }, () => {
 	test("renders /tasks between Goals and Memory in sidebar, supports Run Now, shows proactive badge, and clears unread dot", async (t) => {
 		const dir = await mkdtemp(join(tmpdir(), "assistant-proactive-ui-"));
+		markPersonaInitialized(dir);
 		t.after(() => rm(dir, { recursive: true, force: true }));
 
 		const nowMs = parseOnceRunAt("2026-11-26T10:00", "Asia/Shanghai") as number;

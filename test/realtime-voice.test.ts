@@ -32,6 +32,7 @@ import type {
 	TtsTurnCallbacks,
 	VoiceRuntime,
 } from "../src/main-thread/voice-types.ts";
+import { markPersonaInitialized } from "./persona-support.ts";
 
 const origin = "https://assistant.example.test";
 const primaryPass = "primary-password-123";
@@ -538,6 +539,7 @@ async function start(
 
 	for (const username of ["assistant", "lxy"] as const) {
 		const dataDir = join(root, username);
+		markPersonaInitialized(dataDir);
 		let turnIndex = 0;
 		const directory = await ThreadDirectory.open({
 			dataDir,

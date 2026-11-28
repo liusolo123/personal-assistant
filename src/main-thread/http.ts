@@ -227,8 +227,13 @@ async function route(
 			}
 			const thread = await getThread();
 			if (!thread) json(response, 404, { error: "会话不存在。" });
-			else if (action === "events") streamMainThread(thread, response, session && auth?.watch(session, response));
-			else json(response, 200, thread.snapshot(snapshotOptions));
+			else if (action === "events") {
+				if (directory && id === "main") await directory.ensurePersonaOnboarding();
+				streamMainThread(thread, response, session && auth?.watch(session, response));
+			} else {
+				if (directory && id === "main" && !parsedUrl.search) await directory.ensurePersonaOnboarding();
+				json(response, 200, thread.snapshot(snapshotOptions));
+			}
 			return;
 		}
 		if (serveChat(url, response)) return;
@@ -919,29 +924,51 @@ async function managePersona(
 ): Promise<void> {
 	const store = directory.persona;
 	if (!store) return json(response, 503, { error: "角色设定暂时不可用。" });
-	if (url.pathname !== "/api/persona") return json(response, 404, { error: "角色设定操作不存在。" });
-	if (request.method === "GET") {
-		json(response, 200, store.snapshot());
+	if (url.pathname === "/api/persona") {
+		if (request.method === "GET") {
+			json(response, 200, store.snapshot());
+			return;
+		}
+		if (request.method !== "PUT") {
+			json(response, 405, { error: "不支持此操作。" });
+			return;
+		}
+		const body = await readBody(request, response);
+		if (body === undefined) return;
+		const parsed = parsePersonaInput(body);
+		if (!parsed.ok) return json(response, 400, { error: "角色设定格式不正确。", fields: parsed.fields });
+		const outcome = store.save(parsed.fields, parsed.version);
+		if (outcome.kind === "conflict") {
+			json(response, 409, {
+				kind: "conflict",
+				error: "角色设定已在其他端更新，请刷新后重试。",
+				latest: outcome.snapshot,
+			});
+			return;
+		}
+		json(response, 200, outcome.snapshot);
 		return;
 	}
-	if (request.method !== "PUT") {
-		json(response, 405, { error: "不支持此操作。" });
+	const draftRoute = /^\/api\/persona\/drafts\/([0-9a-f-]{36})\/(confirm|cancel)$/.exec(url.pathname);
+	if (!draftRoute) return json(response, 404, { error: "角色设定操作不存在。" });
+	if (request.method !== "POST") return json(response, 405, { error: "不支持此操作。" });
+	const outcome = draftRoute[2] === "confirm" ? store.confirmDraft(draftRoute[1]) : store.cancelDraft(draftRoute[1]);
+	if (outcome.kind === "confirmed" || outcome.kind === "cancelled") {
+		json(response, 200, outcome.snapshot);
 		return;
 	}
-	const body = await readBody(request, response);
-	if (body === undefined) return;
-	const parsed = parsePersonaInput(body);
-	if (!parsed.ok) return json(response, 400, { error: "角色设定格式不正确。", fields: parsed.fields });
-	const outcome = store.save(parsed.fields, parsed.version);
-	if (outcome.kind === "conflict") {
-		json(response, 409, {
-			kind: "conflict",
-			error: "角色设定已在其他端更新，请刷新后重试。",
-			latest: outcome.snapshot,
-		});
+	if (outcome.kind === "missing") {
+		json(response, 404, { kind: "missing", error: "这份角色设定草案不存在。", latest: outcome.snapshot });
 		return;
 	}
-	json(response, 200, outcome.snapshot);
+	json(response, 409, {
+		kind: outcome.kind,
+		error:
+			outcome.kind === "locked"
+				? "角色设定已经确认并锁定，不能再确认草案。"
+				: "这份角色设定草案已失效，不能再确认。",
+		latest: outcome.snapshot,
+	});
 }
 
 async function manageMemory(

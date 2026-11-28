@@ -72,6 +72,7 @@ export type ChatRequest = {
 	errorCode?: string;
 	errorSummary?: string;
 	proactive?: ProactiveMessageMeta;
+	displayKind?: "persona_onboarding";
 	user: { id?: string | null; text: string | null };
 	replies: ReplyPart[];
 	insertions?: InsertionItem[];

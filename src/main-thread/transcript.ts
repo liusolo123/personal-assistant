@@ -19,9 +19,16 @@ const privateReply = "personal-assistant.history-reply";
 const privateInsert = "personal-assistant.history-insertion";
 const privateInput = "personal-assistant.private-input";
 const proactiveReply = "personal-assistant.proactive-reply";
+const personaOnboarding = "personal-assistant.persona-onboarding";
 
 export function startTurn(manager: SessionManager, requestId: string): string {
 	return manager.appendCustomEntry(started, requestId);
+}
+
+/** Persists the onboarding message for display only; a custom entry never enters the model context. */
+export function appendPersonaOnboardingEntry(manager: SessionManager, requestId: string, text: string): string {
+	startTurn(manager, requestId);
+	return manager.appendCustomEntry(personaOnboarding, { text });
 }
 
 export function appendProactiveReply(manager: SessionManager, requestId: string, label: string, text: string): string {
@@ -102,6 +109,15 @@ class TurnReader {
 		const { turn } = this;
 		const insertId = this.#insertId;
 		this.#insertId = undefined;
+		if (entry.type === "custom" && entry.customType === personaOnboarding && !turn.user) {
+			// Custom entry payloads loaded from JSONL are not typed by Pi.
+			if (typeof entry.data === "object" && entry.data !== null && "text" in entry.data) {
+				const text = entry.data.text;
+				if (typeof text === "string" && text) turn.replies.push({ id: entry.id, text, stopReason: "stop" });
+			}
+			turn.completed = true;
+			return;
+		}
 		if (entry.type === "message") {
 			const { id, message } = entry;
 			if (message.role === "user") {

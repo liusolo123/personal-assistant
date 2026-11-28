@@ -14,8 +14,10 @@ import { Type } from "typebox";
 import { listenMainThread } from "../../src/main-thread/http.ts";
 import { MainThread } from "../../src/main-thread/main-thread.ts";
 import { openPiSession } from "../../src/main-thread/pi-session.ts";
+import { markPersonaInitialized } from "../persona-support.ts";
 
 const [, , dataDir, stop] = process.argv;
+markPersonaInitialized(dataDir);
 const streaming = stop === "stream" || stop === "stream-check";
 const faux = fauxProvider(streaming ? { tokensPerSecond: 35, tokenSize: { min: 4, max: 4 } } : { tokensPerSecond: 0 });
 const runtime = await ModelRuntime.create({

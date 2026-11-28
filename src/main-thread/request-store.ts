@@ -8,6 +8,9 @@ import type { RequestErrorCode } from "./request-error.ts";
 
 export type RequestStatus = "queued" | "running" | "completed" | "interrupted" | "failed";
 
+/** A completed row the assistant wrote itself, with no user message behind it. */
+export type RequestDisplayKind = "persona_onboarding";
+
 export type ProactiveMessageMeta = {
 	kind: "scheduled_report" | "manual_test_run" | "direct_reminder" | "scheduled_failure";
 	jobId: string;
@@ -26,6 +29,7 @@ export type RequestRow = {
 	errorCode: RequestErrorCode | null;
 	errorSummary: string | null;
 	proactiveMeta?: ProactiveMessageMeta | null;
+	displayKind: RequestDisplayKind | null;
 };
 
 export type HistoryRequest = { sourceId: string; quote: boolean; question: string };
@@ -33,14 +37,19 @@ export type QueuedRequest = RequestRow & { text: string; history?: HistoryReques
 export type InsertRow = { insertId: string; requestId: string; text: string };
 
 const columns =
-	"seq, request_id AS requestId, received_at AS receivedAt, status, duration_ms AS durationMs, model_name AS modelName, text, error_code AS errorCode, error_summary AS errorSummary, proactive_meta AS proactiveMetaRaw";
+	"seq, request_id AS requestId, received_at AS receivedAt, status, duration_ms AS durationMs, model_name AS modelName, text, error_code AS errorCode, error_summary AS errorSummary, proactive_meta AS proactiveMetaRaw, display_kind AS displayKind";
 
-type RawRequestRow = Omit<RequestRow, "proactiveMeta"> & { proactiveMetaRaw?: string | null };
+type RawRequestRow = Omit<RequestRow, "proactiveMeta" | "displayKind"> & {
+	proactiveMetaRaw?: string | null;
+	displayKind?: string | null;
+};
 
 function hydrateRow(row: RawRequestRow): RequestRow {
-	const { proactiveMetaRaw, ...rest } = row;
-	if (!proactiveMetaRaw) return rest;
-	return { ...rest, proactiveMeta: JSON.parse(proactiveMetaRaw) as ProactiveMessageMeta };
+	const { proactiveMetaRaw, displayKind, ...rest } = row;
+	// Only this process writes the column, so an unexpected value is treated as a normal turn.
+	const kind: RequestDisplayKind | null = displayKind === "persona_onboarding" ? displayKind : null;
+	if (!proactiveMetaRaw) return { ...rest, displayKind: kind };
+	return { ...rest, displayKind: kind, proactiveMeta: JSON.parse(proactiveMetaRaw) as ProactiveMessageMeta };
 }
 const insertColumns = "insert_id AS insertId, request_id AS requestId, text";
 
@@ -203,6 +212,16 @@ export class RequestStore {
 				"INSERT OR IGNORE INTO requests (request_id, received_at, status, text, duration_ms, model_name, proactive_meta) VALUES (?, ?, 'completed', NULL, ?, ?, ?)",
 			)
 			.run(requestId, receivedAt, metadata?.durationMs ?? null, metadata?.modelName ?? null, JSON.stringify(meta));
+		return this.get(requestId) as RequestRow;
+	}
+
+	/** Records the static onboarding message as a completed turn with no user text and no notification. */
+	acceptPersonaOnboarding(requestId: string, receivedAt: number): RequestRow {
+		this.#db
+			.prepare(
+				"INSERT OR IGNORE INTO requests (request_id, received_at, status, text, display_kind) VALUES (?, ?, 'completed', NULL, 'persona_onboarding')",
+			)
+			.run(requestId, receivedAt);
 		return this.get(requestId) as RequestRow;
 	}
 
@@ -422,6 +441,9 @@ function openQueue(path: string): DatabaseSync {
 		}
 		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'proactive_meta'").get()) {
 			db.exec("ALTER TABLE requests ADD COLUMN proactive_meta TEXT");
+		}
+		if (!db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'display_kind'").get()) {
+			db.exec("ALTER TABLE requests ADD COLUMN display_kind TEXT");
 		}
 		if (!db.prepare("SELECT 1 FROM pragma_table_info('main_thread') WHERE name = 'model_key'").get()) {
 			db.exec("ALTER TABLE main_thread ADD COLUMN model_key TEXT");

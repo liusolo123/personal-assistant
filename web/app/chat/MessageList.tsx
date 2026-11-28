@@ -247,10 +247,13 @@ const TurnItem = memo(function TurnItem({
 	const userText = req.user.text ?? "";
 	const hasText = Boolean(userText.trim());
 	const isProactive = Boolean(req.proactive);
+	const isOnboarding = req.displayKind === "persona_onboarding";
+	// The onboarding guide is written by the assistant without a user message, like a proactive report.
+	const isAssistantNotice = isProactive || isOnboarding;
 	const canResend =
-		!isProactive && resendable && !archived && (hasDeletedAttachment ? hasText : hasText || hasAttachments);
+		!isAssistantNotice && resendable && !archived && (hasDeletedAttachment ? hasText : hasText || hasAttachments);
 	const showInsertQueued =
-		!isProactive && req.status === "queued" && !archived && canSteer && hasText && !hasAttachments;
+		!isAssistantNotice && req.status === "queued" && !archived && canSteer && hasText && !hasAttachments;
 	const insertQueuedDisabled = !ready || !online || insertingId !== null || hasPending;
 	const userCopyKey = `user:${req.requestId}`;
 	const replyCopyKey = `reply:${req.requestId}`;
@@ -268,7 +271,7 @@ const TurnItem = memo(function TurnItem({
 
 	return (
 		<li className="turn" data-proactive={isProactive ? "true" : undefined}>
-			{!isProactive && (
+			{!isAssistantNotice && (
 				<div className="user">
 					<p className="meta">
 						<time dateTime={new Date(req.receivedAt).toISOString()}>

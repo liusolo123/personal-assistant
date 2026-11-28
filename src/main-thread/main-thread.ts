@@ -34,6 +34,7 @@ import { publicKeywordNotice, type SearchAccess, searchAccess, webSearchTools } 
 import {
 	appendDisplayInput,
 	appendDisplayReply,
+	appendPersonaOnboardingEntry,
 	appendProactiveReply,
 	completeTurn,
 	markInsertion,
@@ -458,6 +459,16 @@ export class MainThread {
 		const turn = readHistory(this.#manager).get(requestId);
 		this.#publish({ type: "request", data: this.#visible(row, turn) });
 		this.#options.onStatusChange?.(true);
+	}
+
+	/** Writes the static onboarding message as a completed turn with no model call and no notification. */
+	appendPersonaOnboarding(requestId: string, text: string): void {
+		this.#checkFile();
+		const now = (this.#options.now ?? Date.now)();
+		appendPersonaOnboardingEntry(this.#manager, requestId, text);
+		this.#bindFile();
+		const row = this.#store.acceptPersonaOnboarding(requestId, now);
+		this.#publish({ type: "request", data: this.#visible(row, readHistory(this.#manager).get(requestId)) });
 	}
 
 	modelSelection(): ThreadModelSelection | undefined {
@@ -1231,6 +1242,7 @@ function visibleRequest(
 		errorCode,
 		errorSummary,
 		proactiveMeta,
+		displayKind,
 	}: RequestRow,
 	turn: Turn | undefined,
 	inserts: InsertRow[],
@@ -1243,6 +1255,7 @@ function visibleRequest(
 		requestId,
 		receivedAt,
 		status,
+		...(displayKind ? { displayKind } : {}),
 		...(durationMs !== null ? { durationMs } : {}),
 		...(modelName ? { modelName } : {}),
 		...(errorCode && errorSummary ? { errorCode, errorSummary } : {}),
