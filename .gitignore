@@ -9,3 +9,14 @@ uploads/
 *.db
 *.db-shm
 *.db-wal
+
+# Flutter / Android client build artifacts and local signing material
+clients/android/.dart_tool/
+clients/android/.flutter-plugins
+clients/android/.flutter-plugins-dependencies
+clients/android/build/
+clients/android/android/.gradle/
+clients/android/android/local.properties
+clients/android/android/key.properties
+*.jks
+*.keystore
