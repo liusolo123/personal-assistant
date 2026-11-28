@@ -1,19 +1,23 @@
 # Development Rules
 
-## Current Design Baseline
+## Current Product Baseline
 
-- The personal assistant is designed from official Pi and decisions explicitly confirmed in the current design round after restoring Pi to its upstream version. Read `docs/adr/` and `docs/GLOSSARY.md` for those decisions and terms. `.scratch/conversation-threads/spec.md` is a review draft, not an approved implementation.
-- The old prototype, M0/M1 specs and tickets, architecture diagram, and visual mock are superseded, even if a legacy file says `ready-for-agent`. Do not treat them as requirements, migration or compatibility obligations, or design evidence. Existing code and tests describe the old prototype, not the new product. Do not carry forward features that the current round has not confirmed.
-- Treat the Pi checkout as a read-only reference. If integrating Pi, use official published packages, not imports from `../pi`, a local checkout, or an absolute path. Do not inherit dependency versions from the superseded plans.
+- The product is **Clio**, a self-hosted personal assistant. M1–M4 are live in production: conversation engine and tools, long-term memory and shared goals, unified web SPA with multi-account admin, background scheduled jobs, device-token auth with an aggregated event stream, the Flutter Android client, and full-duplex interruptible voice.
+- `src/main-thread/` is the current server. It is built on the official published packages `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` (`1.6.0` in `package.json`).
+- `docs/adr/` (`0001–0039`) and `docs/GLOSSARY.md` are authoritative for requirements and terminology. `docs/private-vps-deployment.md` records deployment, backup and rollback procedure. `.scratch/` holds review drafts, not approved specs.
+- The Pi checkout (`../pi`) is a read-only reference. Never import from it, from a local checkout, or from an absolute path; use official published packages.
+- Hard production constraint: the VPS has 1.6 GB RAM. No local voice models or heavy transcoding on it, and each account's background jobs may add less than 20 MB.
 - Do not delete legacy files without the user's approval of an explicit deletion plan.
 
-## Conversational Style
+## Layout
 
-- Keep answers short and concise.
-- No emojis in commits, issues, PR comments, or code.
-- Technical prose only; be direct.
-- Answer the question first before making edits or running commands.
-- Explain non-trivial designs as: problem, concrete example or short trace, then solution.
+| Path | Responsibility |
+| --- | --- |
+| `src/main-thread/` | Current server: HTTP/SSE/WS, shared auth and admin, sessions and Pi integration, proactive jobs, memory, goals, attachments and outputs, search and sandbox, realtime voice |
+| `web/app/` | React 19 + Vite + TypeScript SPA (`/`, `/goals`, `/tasks`, `/memory`, `/admin`) |
+| `web/main-chat/` | Server-rendered login pages; SPA build output lands in `dist/` |
+| `clients/android/` | Flutter Android client with a minimal Kotlin bridge |
+| `deploy/` | Deployment templates for the production host |
 
 ## Code Quality
 
@@ -24,21 +28,32 @@
 - Use only erasable TypeScript syntax (Node strip-only mode): no parameter properties, `enum`, `namespace`/`module`, `import =`, `export =`.
 - No inline imports (`await import()`, `import("...")`); top-level imports only.
 
-## Existing Prototype Architecture (Not the Current Design)
+## Commands
 
-- The gateway binds loopback only. A non-loopback `HOST` needs `ASSISTANT_ALLOW_REMOTE=1`; M0 has no authentication.
-- The HTTP/SSE interface is the only test seam. Tests start a gateway on a temporary data directory and assert responses, event order and state after a restart.
-- State lives in SQLite (`node:sqlite`); events are not persisted. The snapshot is the source of truth for a page.
-- The scripted assistant is deterministic. Time and delays come from injected `Clock`/`Scheduler`; tests set the delays to zero.
-- The web shell is plain HTML/CSS/JS under `web/`; no frontend framework and no build step.
+Run from the repository root.
+
+- `npm run format` applies Biome fixes.
+- `npm run check` runs Biome with zero warnings, plus `tsc --noEmit` for server and web.
+- `npm run build:web` builds the SPA into `web/main-chat/dist/`. The production VPS does not install build dependencies.
+- `CHROMIUM_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm test` runs `node --test --test-concurrency=1 test/*.test.ts`. Browser tests skip without `CHROMIUM_BIN`. If a run hangs on an existing timing flake, re-run by test file.
+- `npm run start:main` runs the current server locally.
+
+## Legacy M0 Prototype (Not the Product)
+
+These files still exist and run, but they describe the old prototype, not the current product. Do not treat them as requirements, migration or compatibility obligations, or design evidence.
+
+- `src/server.ts`, `src/state/`, `web/app.js`, `web/index.html`; `npm start` runs this prototype.
+- The gateway binds loopback only; a non-loopback `HOST` needs `ASSISTANT_ALLOW_REMOTE=1`, and it has no authentication.
+- State lives in SQLite (`node:sqlite`); events are not persisted; the snapshot is the source of truth for a page.
+- The scripted assistant is deterministic; time and delays come from injected `Clock`/`Scheduler`.
+- The web shell is plain HTML/CSS/JS with no frontend framework and no build step.
 - Runtime data belongs in `~/.pi/assistant` (or `ASSISTANT_DATA_DIR`), never in the repository.
 
-## Existing Prototype Commands
+## Production Redlines
 
-- `npm test` runs `node --test`; browser tests skip without `CHROMIUM_BIN`.
-- `npm run check` runs Biome and `tsc --noEmit`.
-- `npm run format` applies Biome fixes.
-- There is no build step.
+- Never commit or log `pi/auth.json`, `pi/models.json`, `admin.db`, `model-policy.json`, `/etc/personal-assistant/*.env`, or `web-auth.db`.
+- Follow the release SOP in `docs/private-vps-deployment.md`: confirm both account queues idle, stop services, re-check, back up both accounts and verify `sha256`, atomically swap `/opt/personal-assistant/current`, start services, verify liveness and an anonymous `401`. Do not send test messages in production sessions.
+- The workspace holds uncommitted work from concurrent sessions. Never run `git checkout .`, `git reset --hard`, or `git clean -fd`.
 
 ## Issue Tracker
 
