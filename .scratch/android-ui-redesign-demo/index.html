@@ -1,0 +1,2339 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Android 端导航与布局优化 Demo | Clio</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #ffffff;
+      --surface: #f5f9ff;
+      --sidebar: #f6f8fc;
+      --ink: #202734;
+      --muted: #505d70;
+      --line: #d7e3f0;
+      --accent: #4f78a6;
+      --input-line: #7b8ea6;
+      --tint: #e5f0ff;
+      --focus: #2e63a0;
+      --action: #1262ca;
+      --action-ink: #ffffff;
+      --warning: #b3382c;
+      --warning-tint: #fdf0ee;
+      --online: #2e9e5b;
+      --float-bg: rgba(255, 255, 255, 0.9);
+      --float-border: rgba(215, 227, 240, 0.88);
+      --float-shadow: 0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 3px 6px -4px rgba(0, 0, 0, 0.12), 0 9px 28px 8px rgba(0, 0, 0, 0.05);
+      --scrim: rgba(15, 23, 36, 0.42);
+      --desk-bg: #eef2f7;
+      --desk-card: #ffffff;
+      --phone-bezel: #181c24;
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #161a21;
+      --surface: #1d242e;
+      --sidebar: #12161d;
+      --ink: #edf2f8;
+      --muted: #aab8cb;
+      --line: #303c4c;
+      --accent: #8eb9e8;
+      --input-line: #7187a2;
+      --tint: #253951;
+      --focus: #a1caff;
+      --action: #8dc2ff;
+      --action-ink: #102441;
+      --warning: #ff9c8e;
+      --warning-tint: #381e1c;
+      --online: #42c276;
+      --float-bg: rgba(22, 26, 33, 0.9);
+      --float-border: rgba(48, 60, 76, 0.92);
+      --float-shadow: 0 6px 16px 0 rgba(0, 0, 0, 0.32), 0 3px 6px -4px rgba(0, 0, 0, 0.48), 0 9px 28px 8px rgba(0, 0, 0, 0.22);
+      --scrim: rgba(0, 0, 0, 0.6);
+      --desk-bg: #0c0f14;
+      --desk-card: #161b23;
+      --phone-bezel: #090b0f;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      font: 15px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--desk-bg);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    /* Workbench layout */
+    .workbench {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 20px 36px;
+      display: grid;
+      grid-template-columns: auto minmax(280px, 380px);
+      gap: 28px;
+      align-items: start;
+      justify-content: center;
+    }
+
+    @media (max-width: 860px) {
+      .workbench {
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: center;
+        padding: 12px 12px 28px;
+        gap: 18px;
+      }
+    }
+
+    /* Phone device frame */
+    .phone-frame {
+      width: 392px;
+      height: 820px;
+      max-width: 100%;
+      border-radius: 42px;
+      padding: 10px;
+      background: var(--phone-bezel);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+      position: relative;
+      flex: none;
+    }
+
+    @media (max-width: 430px) {
+      .phone-frame {
+        width: 100%;
+        height: min(820px, 92dvh);
+        border-radius: 26px;
+        padding: 6px;
+      }
+    }
+
+    .phone-screen {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 33px;
+      overflow: hidden;
+      background: var(--paper);
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Android status bar */
+    .status-bar {
+      height: 32px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+      background: transparent;
+      position: relative;
+      z-index: 40;
+      flex: none;
+      pointer-events: none;
+    }
+
+    .status-bar.solid {
+      background: var(--paper);
+    }
+
+    .status-icons {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      opacity: 0.85;
+    }
+
+    .phone-nav-pill {
+      position: absolute;
+      bottom: 6px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 112px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--muted);
+      opacity: 0.36;
+      z-index: 60;
+      pointer-events: none;
+    }
+
+    /* Screen views */
+    .view-stack {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--paper);
+    }
+
+    .screen {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--paper);
+    }
+
+    /* Floating topbar (matches Web .floating-topbar) */
+    .floating-topbar {
+      position: absolute;
+      top: 10px;
+      left: 64px;
+      right: 14px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 10px;
+      pointer-events: none;
+    }
+
+    .floating-drawer-toggle {
+      position: absolute;
+      top: 10px;
+      left: 14px;
+      z-index: 38;
+      transition:
+        left 240ms var(--ease-drawer),
+        background 180ms var(--ease-out),
+        transform 160ms var(--ease-out),
+        border-color 180ms var(--ease-out);
+    }
+
+    .floating-drawer-toggle.pushed {
+      left: calc(100% - 53px);
+    }
+
+    .float-btn {
+      pointer-events: auto;
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 40px;
+      border: 1px solid var(--float-border);
+      background: var(--float-bg);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: var(--ink);
+      box-shadow: var(--float-shadow);
+      transition: background 180ms var(--ease-out), transform 160ms var(--ease-out), border-color 180ms var(--ease-out);
+    }
+
+    .float-btn.floating-drawer-toggle {
+      position: absolute;
+      transition:
+        left 240ms var(--ease-drawer),
+        background 180ms var(--ease-out),
+        transform 160ms var(--ease-out),
+        border-color 180ms var(--ease-out);
+    }
+
+    .float-btn:hover {
+      background: var(--surface);
+      border-color: var(--accent);
+    }
+
+    .float-btn:active {
+      transform: scale(0.95);
+    }
+
+    .float-btn-circle {
+      width: 40px;
+      padding: 0;
+      border-radius: 50%;
+      flex: none;
+    }
+
+    .float-btn-circle svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    .float-menu-dot {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warning);
+      border: 1.5px solid var(--paper);
+    }
+
+    .float-btn-square {
+      border-radius: 10px;
+      padding: 0 14px;
+      max-width: 100%;
+      min-width: 0;
+      gap: 7px;
+      text-align: left;
+    }
+
+    .float-title-text {
+      font-size: 14.5px;
+      font-weight: 600;
+      line-height: 1.25;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .float-title-status {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--warning);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .float-archived-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--tint);
+      color: var(--focus);
+      flex: none;
+    }
+
+    /* Chat messages */
+    .chat-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 64px 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      scroll-behavior: smooth;
+    }
+
+    .chat-scroll::-webkit-scrollbar {
+      width: 4px;
+    }
+    .chat-scroll::-webkit-scrollbar-thumb {
+      background: var(--line);
+      border-radius: 999px;
+    }
+
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .msg-row.user {
+      align-items: flex-end;
+    }
+
+    .msg-row.assistant {
+      align-items: flex-start;
+    }
+
+    .msg-bubble {
+      max-width: 86%;
+      padding: 10px 13px;
+      border-radius: 14px;
+      font-size: 14px;
+      line-height: 1.55;
+      word-break: break-word;
+    }
+
+    .msg-row.user .msg-bubble {
+      background: var(--tint);
+      color: var(--ink);
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg-row.assistant .msg-bubble {
+      background: transparent;
+      color: var(--ink);
+      padding: 2px 2px;
+      max-width: 100%;
+    }
+
+    .msg-source-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--focus);
+      background: var(--tint);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 4px;
+    }
+
+    .msg-meta {
+      font-size: 11.5px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 2px;
+    }
+
+    .msg-code {
+      margin: 8px 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-x: auto;
+    }
+
+    .msg-list {
+      margin: 6px 0 0;
+      padding-left: 18px;
+    }
+
+    .msg-list li {
+      margin-bottom: 4px;
+    }
+
+    /* Chat composer */
+    .composer-wrap {
+      flex: none;
+      padding: 8px 12px 18px;
+      background: var(--paper);
+      border-top: 1px solid var(--line);
+    }
+
+    .composer-box {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--surface);
+      padding: 8px 10px 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .composer-input {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      outline: none;
+      font-size: 14px;
+      color: var(--ink);
+      padding: 2px 0;
+    }
+
+    .composer-input::placeholder {
+      color: var(--muted);
+    }
+
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .composer-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .icon-btn-sm {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      flex: none;
+    }
+
+    .icon-btn-sm:hover {
+      background: var(--tint);
+      color: var(--focus);
+    }
+
+    .model-chip {
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 185px;
+    }
+
+    .send-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 0;
+      background: var(--action);
+      color: var(--action-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+
+    .archived-composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 4px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .btn-primary-sm {
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 0;
+      background: var(--action);
+      color: var(--action-ink);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    /* Drawer overlay */
+    .drawer-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 30;
+      background: var(--scrim);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 220ms var(--ease-drawer);
+    }
+
+    .drawer-scrim.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .drawer {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: calc(100% - 66px);
+      z-index: 35;
+      background: var(--sidebar);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      transform: translateX(-102%);
+      transition: transform 240ms var(--ease-drawer);
+      padding-top: 32px;
+      box-shadow: 12px 0 32px rgba(0, 0, 0, 0.16);
+    }
+
+    .drawer.open {
+      transform: translateX(0);
+    }
+
+    .drawer-header {
+      padding: 12px 16px 12px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: none;
+    }
+
+    .brand-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--ink);
+      color: var(--paper);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+
+    .brand-meta {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .brand-name {
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .brand-status {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--online);
+      flex: none;
+    }
+
+    .status-dot.reconnecting {
+      background: var(--warning);
+    }
+
+    .drawer-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .drawer-section-label {
+      padding: 12px 10px 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .thread-item {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 6px 9px 11px;
+      border-radius: 10px;
+      color: var(--ink);
+      cursor: pointer;
+      transition: background 140ms var(--ease-out);
+    }
+
+    .thread-item:hover {
+      background: rgba(79, 120, 166, 0.08);
+    }
+
+    .thread-item.selected {
+      background: var(--tint);
+      color: var(--focus);
+    }
+
+    .thread-item-icon {
+      width: 17px;
+      height: 17px;
+      color: var(--muted);
+      flex: none;
+    }
+
+    .thread-item.selected .thread-item-icon {
+      color: var(--focus);
+    }
+
+    .thread-item-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .thread-item-title {
+      font-size: 14px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .thread-item.selected .thread-item-title {
+      font-weight: 600;
+    }
+
+    .thread-item-busy {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--action);
+      line-height: 1.3;
+    }
+
+    .unread-badge {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--warning);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.4;
+      flex: none;
+    }
+
+    .thread-more-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+
+    .thread-more-btn:hover {
+      background: rgba(128, 128, 128, 0.14);
+      color: var(--ink);
+    }
+
+    .proposed-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 6px 7px 11px;
+      border-radius: 10px;
+    }
+
+    .proposed-title {
+      flex: 1;
+      min-width: 0;
+      font-size: 13.5px;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .text-action-btn {
+      border: 0;
+      background: transparent;
+      color: var(--action);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 7px;
+      flex: none;
+    }
+
+    .text-action-btn:hover {
+      background: var(--tint);
+    }
+
+    .drawer-empty {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    /* NEW: Drawer bottom action bar (Settings | Search | New Side Thread) */
+    .drawer-footer {
+      flex: none;
+      padding: 10px 10px 20px;
+      background: var(--paper);
+      border-top: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .drawer-footer-icon-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      flex: none;
+      transition: background 150ms var(--ease-out), border-color 150ms var(--ease-out), transform 140ms var(--ease-out);
+    }
+
+    .drawer-footer-icon-btn:hover {
+      background: var(--tint);
+      border-color: var(--accent);
+      color: var(--focus);
+    }
+
+    .drawer-footer-icon-btn:active {
+      transform: scale(0.95);
+    }
+
+    .drawer-footer-icon-btn.primary {
+      background: var(--tint);
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+      color: var(--focus);
+    }
+
+    .drawer-search-box {
+      flex: 1;
+      min-width: 0;
+      height: 38px;
+      border-radius: 11px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      padding: 0 8px 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+
+    .drawer-search-box:focus-within {
+      border-color: var(--focus);
+      background: var(--paper);
+    }
+
+    .drawer-search-box svg {
+      width: 15px;
+      height: 15px;
+      color: var(--muted);
+      flex: none;
+    }
+
+    .drawer-search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      outline: none;
+      font-size: 13px;
+      color: var(--ink);
+    }
+
+    .drawer-search-input::placeholder {
+      color: var(--muted);
+    }
+
+    .search-clear-btn {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 0;
+      background: rgba(128, 128, 128, 0.16);
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      flex: none;
+    }
+
+    /* Popup menu for thread item */
+    .popup-menu {
+      position: absolute;
+      right: 12px;
+      top: 40px;
+      z-index: 50;
+      min-width: 116px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      box-shadow: var(--float-shadow);
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .popup-menu button {
+      border: 0;
+      background: transparent;
+      color: var(--ink);
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .popup-menu button:hover {
+      background: var(--tint);
+      color: var(--focus);
+    }
+
+    /* Settings Screen */
+    .settings-screen {
+      background: var(--sidebar);
+      z-index: 45;
+      transform: translateX(100%);
+      transition: transform 240ms var(--ease-drawer);
+    }
+
+    .settings-screen.open {
+      transform: translateX(0);
+    }
+
+    .settings-appbar {
+      height: 52px;
+      padding: 0 8px 0 6px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+
+    .settings-appbar h2 {
+      margin: 0;
+      font-size: 16.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .settings-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px 14px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .settings-card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .settings-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .settings-card-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .count-pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--tint);
+      color: var(--focus);
+    }
+
+    .settings-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+      margin: 0;
+    }
+
+    .segmented {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--surface);
+    }
+
+    .segmented button {
+      height: 36px;
+      border: 0;
+      border-right: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .segmented button:last-child {
+      border-right: 0;
+    }
+
+    .segmented button.active {
+      background: var(--tint);
+      color: var(--focus);
+      font-weight: 600;
+    }
+
+    /* Archived threads list inside Settings */
+    .archived-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .archived-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    .archived-row:first-child {
+      border-top: 0;
+      padding-top: 2px;
+    }
+
+    .archived-row:last-child {
+      padding-bottom: 2px;
+    }
+
+    .archived-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .archived-title {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .archived-time {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .archived-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+
+    .btn-ghost-sm {
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .btn-ghost-sm:hover {
+      border-color: var(--accent);
+      color: var(--focus);
+    }
+
+    .btn-restore-sm {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 0;
+      background: var(--tint);
+      color: var(--focus);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .settings-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 4px 0;
+      font-size: 13.5px;
+    }
+
+    .settings-divider {
+      height: 1px;
+      background: var(--line);
+      margin: 2px 0;
+    }
+
+    .switch-pill {
+      width: 40px;
+      height: 22px;
+      border-radius: 999px;
+      background: var(--action);
+      position: relative;
+      flex: none;
+    }
+
+    .switch-pill::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--action-ink);
+    }
+
+    .switch-pill.off {
+      background: var(--line);
+    }
+
+    .switch-pill.off::after {
+      right: auto;
+      left: 3px;
+      background: var(--paper);
+    }
+
+    .account-kv {
+      display: flex;
+      gap: 10px;
+      font-size: 13px;
+    }
+
+    .account-kv span:first-child {
+      width: 68px;
+      color: var(--muted);
+      flex: none;
+    }
+
+    .logout-btn {
+      height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--warning);
+      background: transparent;
+      color: var(--warning);
+      font-size: 14px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    /* Dialog modal inside phone */
+    .phone-modal-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 55;
+      background: var(--scrim);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .phone-modal {
+      width: 100%;
+      max-width: 300px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: var(--float-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .phone-modal h3 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .phone-modal input {
+      height: 40px;
+      border-radius: 10px;
+      border: 1px solid var(--input-line);
+      background: var(--paper);
+      padding: 0 12px;
+      font-size: 14px;
+    }
+
+    .phone-modal input:focus {
+      outline: none;
+      border-color: var(--focus);
+    }
+
+    .phone-modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 2px;
+    }
+
+    /* Toast inside phone */
+    .phone-toast {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 76px;
+      z-index: 58;
+      background: var(--ink);
+      color: var(--paper);
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      box-shadow: var(--float-shadow);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+    }
+
+    .phone-toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Right-hand review panel */
+    .review-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      width: 100%;
+    }
+
+    .review-card {
+      background: var(--desk-card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .review-card h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .review-card h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .review-subtitle {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .control-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .ctrl-btn {
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    .ctrl-btn.active {
+      background: var(--tint);
+      border-color: var(--accent);
+      color: var(--focus);
+      font-weight: 600;
+    }
+
+    .checklist {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      font-size: 13px;
+      color: var(--ink);
+    }
+
+    .checklist li {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      line-height: 1.45;
+    }
+
+    .check-num {
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      background: var(--tint);
+      color: var(--focus);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      margin-top: 2px;
+    }
+
+    .muted-note {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <main class="workbench">
+    <!-- Interactive Android Phone Preview -->
+    <section class="phone-frame" aria-label="Android 端交互预览">
+      <div class="phone-screen">
+        <div id="statusBar" class="status-bar">
+          <span>23:58</span>
+          <div class="status-icons">
+            <span>5G</span>
+            <span>92%</span>
+          </div>
+        </div>
+
+        <div class="view-stack">
+          <!-- Main Chat Screen -->
+          <div class="screen" id="chatScreen">
+            <!-- Web-style Floating Title Pill -->
+            <div class="floating-topbar">
+              <button
+                id="threadTitlePill"
+                class="float-btn float-btn-square"
+                type="button"
+                title="当前会话"
+              >
+                <span id="threadTitleText" class="float-title-text">主会话</span>
+                <span id="threadArchivedTag" class="float-archived-tag" hidden>已归档</span>
+                <span id="reconnectingTag" class="float-title-status" hidden>重连中</span>
+              </button>
+            </div>
+
+            <!-- Scrollable Message List -->
+            <div id="chatScroll" class="chat-scroll"></div>
+
+            <!-- Composer -->
+            <div class="composer-wrap">
+              <div id="activeComposer" class="composer-box">
+                <input
+                  id="composerInput"
+                  class="composer-input"
+                  type="text"
+                  placeholder="发送消息给 Clio..."
+                  autocomplete="off"
+                />
+                <div class="composer-bar">
+                  <div class="composer-left">
+                    <button class="icon-btn-sm" type="button" title="添加附件" id="attachBtn">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                      </svg>
+                    </button>
+                    <span class="model-chip">deepseek-v4.1-flash</span>
+                  </div>
+                  <button class="send-btn" type="button" id="sendBtn" title="发送">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 19V5"></path>
+                      <path d="M5 12l7-7 7 7"></path>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div id="archivedComposer" class="archived-composer-bar" hidden>
+                <span>该旁聊已归档，当前为只读状态</span>
+                <button id="restoreCurrentBtn" class="btn-primary-sm" type="button">恢复会话</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Drawer Scrim & Sidebar -->
+          <div id="drawerScrim" class="drawer-scrim"></div>
+          <!-- Persistent Floating Drawer Toggle (pushed to upper-right when drawer expands) -->
+          <button
+            id="openDrawerBtn"
+            class="float-btn float-btn-circle floating-drawer-toggle"
+            type="button"
+            aria-label="展开侧栏"
+            title="展开侧栏"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+              <path d="M9 4v16"></path>
+            </svg>
+            <span id="unreadDot" class="float-menu-dot"></span>
+          </button>
+          <aside id="drawer" class="drawer" aria-label="会话侧栏">
+            <div class="drawer-header">
+              <div class="brand-badge" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M15.8 7.6a6 6 0 1 0 0 8.8"></path>
+                  <ellipse cx="12" cy="12" rx="10" ry="3.4" transform="rotate(-26 12 12)" stroke-width="1.4"></ellipse>
+                  <circle cx="18.2" cy="8.2" r="1.4" fill="currentColor" stroke="none"></circle>
+                </svg>
+              </div>
+              <div class="brand-meta">
+                <div class="brand-name">assistant</div>
+                <div class="brand-status">
+                  <span id="drawerConnDot" class="status-dot"></span>
+                  <span id="drawerConnText">实时已连接</span>
+                </div>
+              </div>
+            </div>
+
+            <div id="drawerList" class="drawer-list"></div>
+
+            <!-- NEW Bottom Bar: Settings (left) + Search Side Threads (center) + New Side Thread (right) -->
+            <div class="drawer-footer">
+              <button
+                id="drawerSettingsBtn"
+                class="drawer-footer-icon-btn"
+                type="button"
+                title="设置"
+                aria-label="打开设置"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="3"></circle>
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                </svg>
+              </button>
+
+              <div class="drawer-search-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"></circle>
+                  <path d="M20 20l-3.5-3.5"></path>
+                </svg>
+                <input
+                  id="threadSearchInput"
+                  class="drawer-search-input"
+                  type="text"
+                  placeholder="搜索旁聊..."
+                  autocomplete="off"
+                />
+                <button id="clearSearchBtn" class="search-clear-btn" type="button" aria-label="清除搜索" hidden>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                    <path d="M18 6L6 18M6 6l12 12"></path>
+                  </svg>
+                </button>
+              </div>
+
+              <button
+                id="newThreadBtn"
+                class="drawer-footer-icon-btn primary"
+                type="button"
+                title="新建旁聊"
+                aria-label="新建旁聊"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 5v14M5 12h14"></path>
+                </svg>
+              </button>
+            </div>
+          </aside>
+
+          <!-- Settings Screen -->
+          <div id="settingsScreen" class="screen settings-screen" aria-label="设置">
+            <div class="settings-appbar">
+              <button id="closeSettingsBtn" class="icon-btn-sm" type="button" aria-label="返回聊天">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M19 12H5"></path>
+                  <path d="M12 19l-7-7 7-7"></path>
+                </svg>
+              </button>
+              <h2>设置</h2>
+            </div>
+
+            <div class="settings-scroll">
+              <!-- Theme Card -->
+              <div class="settings-card">
+                <div class="settings-card-title">外观主题</div>
+                <div class="segmented" id="settingsThemeSeg">
+                  <button type="button" data-theme-choice="system">跟随系统</button>
+                  <button type="button" data-theme-choice="light" class="active">浅色</button>
+                  <button type="button" data-theme-choice="dark">深色</button>
+                </div>
+              </div>
+
+              <!-- NEW: Archived Threads Card in Settings -->
+              <div class="settings-card">
+                <div class="settings-card-head" id="archivedCardHead" style="cursor: pointer;">
+                  <div class="settings-card-title">
+                    <span>已归档会话</span>
+                    <span id="settingsArchivedCount" class="count-pill">3</span>
+                  </div>
+                  <button id="toggleArchivedBtn" class="text-action-btn" type="button">展开</button>
+                </div>
+                <p class="settings-desc">归档的旁聊不再显示在侧栏列表中，可在此处随时查看记录或恢复至侧栏。</p>
+                <div id="settingsArchivedList" class="archived-list" hidden></div>
+              </div>
+
+              <!-- Push & Alarms Card -->
+              <div class="settings-card">
+                <div class="settings-card-title">主动推送与本地闹钟</div>
+                <div class="settings-row">
+                  <div>
+                    <div>实时后台连接</div>
+                    <p class="settings-desc">通过低功耗前台服务维持聚合事件流</p>
+                  </div>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </div>
+                <div class="settings-divider"></div>
+                <div class="settings-row">
+                  <div>
+                    <div>免打扰时段</div>
+                    <p class="settings-desc">23:00 - 07:30 静默入栏</p>
+                  </div>
+                  <span class="switch-pill off" aria-hidden="true"></span>
+                </div>
+              </div>
+
+              <!-- HyperOS Card -->
+              <div class="settings-card">
+                <div class="settings-card-title">小米 HyperOS 与后台权限</div>
+                <div class="settings-row">
+                  <span>系统通知权限</span>
+                  <span class="text-action-btn">已开启</span>
+                </div>
+                <div class="settings-divider"></div>
+                <div class="settings-row">
+                  <span>省电策略（无限制）</span>
+                  <span class="text-action-btn">前往设置</span>
+                </div>
+              </div>
+
+              <!-- Account Card -->
+              <div class="settings-card">
+                <div class="settings-card-title">当前账号</div>
+                <div class="account-kv"><span>账号</span><span>assistant</span></div>
+                <div class="account-kv"><span>当前设备</span><span>Xiaomi 13 (HyperOS)</span></div>
+                <div class="account-kv"><span>服务地址</span><span>https://chat.liusolo.top</span></div>
+              </div>
+
+              <button class="logout-btn" type="button" id="logoutDemoBtn">退出当前设备登录</button>
+            </div>
+          </div>
+
+          <!-- Modal for Create / Rename Thread -->
+          <div id="phoneModalBackdrop" class="phone-modal-backdrop" hidden>
+            <div class="phone-modal" role="dialog" aria-modal="true">
+              <h3 id="modalTitle">新建旁聊</h3>
+              <input id="modalInput" type="text" maxlength="60" placeholder="输入旁聊标题（1-60 字）" />
+              <div class="phone-modal-actions">
+                <button id="modalCancelBtn" class="btn-ghost-sm" type="button" style="height: 34px; padding: 0 12px;">取消</button>
+                <button id="modalConfirmBtn" class="btn-primary-sm" type="button">创建</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="phoneToast" class="phone-toast"></div>
+        </div>
+
+        <div class="phone-nav-pill" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <!-- Review Controls & Spec Checklist -->
+    <aside class="review-panel">
+      <div class="review-card">
+        <div>
+          <h1>Android 端导航与布局优化 Demo</h1>
+          <p class="review-subtitle">基于当前 Flutter Android 端色板与 Web 端悬浮顶栏规范制作，手机内全部按钮均可直接点击交互。</p>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">快速跳转视图</span>
+          <div class="pill-row">
+            <button class="ctrl-btn active" type="button" data-quick-view="chat">主聊天</button>
+            <button class="ctrl-btn" type="button" data-quick-view="drawer">侧栏展开</button>
+            <button class="ctrl-btn" type="button" data-quick-view="settings">设置（含已归档）</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">外观主题</span>
+          <div class="pill-row">
+            <button class="ctrl-btn active" type="button" data-quick-theme="light">浅色</button>
+            <button class="ctrl-btn" type="button" data-quick-theme="dark">深色</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">边界状态模拟</span>
+          <div class="pill-row">
+            <button class="ctrl-btn active" type="button" id="toggleUnreadSim">未读红点：开</button>
+            <button class="ctrl-btn" type="button" id="toggleReconnSim">重连提示：关</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="review-card">
+        <h2>本次改动审阅要点</h2>
+        <ul class="checklist">
+          <li>
+            <span class="check-num">1</span>
+            <span><strong>主聊天悬浮顶栏与侧栏挤压</strong>：移除实心 AppBar 及右上角设置图标；左上角改为与网页端一致的圆形毛玻璃侧栏按钮（带未读红点）+ 圆角矩形悬浮会话名胶囊。侧栏展开时，悬浮侧栏按钮<strong>不会消失</strong>，而是随侧栏边缘平滑挤压至屏幕右上方，再次点击即可收起侧栏。</span>
+          </li>
+          <li>
+            <span class="check-num">2</span>
+            <span><strong>侧栏底部操作栏</strong>：移除了原侧栏顶部右上角设置按钮及顶部全宽「新建旁聊」按钮；底部改为单行拇指热区：<strong>左 = 设置按钮</strong>，<strong>中 = 旁聊名称搜索栏</strong>（支持实时过滤与清除），<strong>右 = 新建旁聊按钮</strong>。</span>
+          </li>
+          <li>
+            <span class="check-num">3</span>
+            <span><strong>已归档会话迁入设置</strong>：侧栏不再显示已归档列表；在设置页新增「已归档会话」卡片，支持展开/收起、点击「查看」只读浏览或「恢复」直接放回侧栏。</span>
+          </li>
+          <li>
+            <span class="check-num">4</span>
+            <span><strong>实时联动试玩</strong>：可在侧栏点某旁聊的「⋯ → 归档」观察它立刻移入设置页，或在设置页点「恢复」观察它回到侧栏，也可在侧栏底部搜索框输入「跑步」「语音」「VPS」体验按名过滤。</span>
+          </li>
+        </ul>
+        <p class="muted-note">确认方案后，再按此布局修改 <code>clients/android/</code> 中的 Flutter 源码并打包至模拟器验收。</p>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const state = {
+      theme: "light",
+      drawerOpen: false,
+      settingsOpen: false,
+      archivedExpanded: false,
+      reconnecting: false,
+      showUnread: true,
+      searchQuery: "",
+      openMenuThreadId: null,
+      currentThreadId: "main",
+      threads: [
+        {
+          id: "main",
+          title: "主会话",
+          isMain: true,
+          archived: false,
+          busy: false,
+          unread: 0,
+        },
+        {
+          id: "t-voice",
+          title: "阶段 4A 实时语音架构调研",
+          isMain: false,
+          archived: false,
+          busy: true,
+          unread: 2,
+        },
+        {
+          id: "t-run",
+          title: "11 月跑步配速与心率复盘",
+          isMain: false,
+          archived: false,
+          busy: false,
+          unread: 0,
+        },
+        {
+          id: "t-vps",
+          title: "VPS 内存排查与 Nginx 调优",
+          isMain: false,
+          archived: false,
+          busy: false,
+          unread: 0,
+        },
+        {
+          id: "t-flutter",
+          title: "Android 端悬浮顶栏与侧栏优化",
+          isMain: false,
+          archived: false,
+          busy: false,
+          unread: 0,
+        },
+        {
+          id: "t-arch-1",
+          title: "旧版 M0 原型接口整理",
+          isMain: false,
+          archived: true,
+          archivedAt: "11-24 归档",
+          busy: false,
+          unread: 0,
+        },
+        {
+          id: "t-arch-2",
+          title: "AnySearch 学术源对比记录",
+          isMain: false,
+          archived: true,
+          archivedAt: "11-26 归档",
+          busy: false,
+          unread: 0,
+        },
+        {
+          id: "t-arch-3",
+          title: "小米 13 HyperOS 推送权限踩坑",
+          isMain: false,
+          archived: true,
+          archivedAt: "11-27 归档",
+          busy: false,
+          unread: 0,
+        },
+      ],
+      proposedThreads: [
+        { id: "p-mac", title: "Mac SwiftUI 原生端菜单栏设计" },
+      ],
+      messagesByThread: {
+        main: [
+          {
+            role: "assistant",
+            sourceTag: "定时任务 · 每周五 AI 简报",
+            text: "本周重点追踪了 3 项进展：\n1. 级联流式实时语音在阿里云 ECS 实测 P50 首字延迟 404ms，火山引擎 TTS 复连首包 361ms。\n2. Flutter Android 端 4 个模块已完成小米 13 真机验收。\n3. 向上滑动消息列表，可观察聊天正文从顶部悬浮毛玻璃按钮下方平滑穿过的效果。",
+            meta: "deepseek-v4.1-flash · 3.2s",
+          },
+          {
+            role: "user",
+            text: "把 Android 端的顶部栏改成和网页端一样的悬浮样式，设置按钮挪到侧栏左下角，右边加搜索旁聊和新建旁聊。",
+          },
+          {
+            role: "assistant",
+            text: "收到，已按新布局整理好交互方案：",
+            bullets: [
+              "主聊天去掉实心 AppBar 与右上角设置入口，左上角保留圆形侧栏按钮与圆角矩形会话名称悬浮按钮。",
+              "侧栏底部固定一排：左侧设置按钮、中间旁聊搜索栏、右侧新建旁聊按钮，单手拇指可直接操作。",
+              "已归档会话从侧栏移除，统一收进设置页管理（支持查看与恢复）。",
+            ],
+            meta: "deepseek-v4.1-flash · 1.8s",
+          },
+          {
+            role: "user",
+            text: "好的，我先点开左上角侧栏和设置页看看手感。",
+          },
+          {
+            role: "assistant",
+            text: "你可以直接点击左上角的悬浮侧栏按钮展开抽屉，试一下底部搜索栏过滤「语音」「跑步」，也可以点任意旁聊右侧的「⋯」尝试归档，然后从左下角进入设置页查看归档列表并一键恢复。",
+            meta: "deepseek-v4.1-flash · 1.1s",
+          },
+        ],
+        "t-voice": [
+          {
+            role: "user",
+            text: "ADR 0039 已经定下来用阿里云 ASR + 火山 TTS 混搭方案了吗？",
+          },
+          {
+            role: "assistant",
+            text: "是的，已确认采用级联流式 + 混搭方案，同时保留 AsrProvider / TtsProvider 抽象以便随时切回单厂商。端侧走 Android VOICE_COMMUNICATION 硬件回声消除。",
+            meta: "回复中 · deepseek-v4.1-flash",
+          },
+        ],
+        "t-run": [
+          {
+            role: "user",
+            text: "帮我看一下本周 3 次慢跑的平均心率有没有比上周稳。",
+          },
+          {
+            role: "assistant",
+            text: "本周 3 次 5km 慢跑平均心率 144 bpm，较上周下降 4 bpm，配速稳定在 6'05\"/km 左右，有氧基础恢复得很好。",
+            meta: "deepseek-v4.1-flash · 2.1s",
+          },
+        ],
+        "t-arch-3": [
+          {
+            role: "user",
+            text: "小米 13 锁屏后 AlarmManager 会不会延迟？",
+          },
+          {
+            role: "assistant",
+            text: "在省电策略设为「无限制」并开启自启动与精准闹钟权限后，锁屏准点触发已验证稳定。",
+            meta: "已归档只读记录",
+          },
+        ],
+      },
+    };
+
+    const $ = (id) => document.getElementById(id);
+    let toastTimer = null;
+    let modalMode = null; // { type: 'create' } | { type: 'rename', threadId }
+
+    function showToast(msg) {
+      const el = $("phoneToast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2000);
+    }
+
+    function applyTheme(theme) {
+      state.theme = theme === "dark" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", state.theme);
+      document.querySelectorAll("[data-quick-theme]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.quickTheme === state.theme);
+      });
+      document.querySelectorAll("#settingsThemeSeg button").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.themeChoice === state.theme);
+      });
+    }
+
+    function syncQuickViewButtons() {
+      const mode = state.settingsOpen ? "settings" : state.drawerOpen ? "drawer" : "chat";
+      document.querySelectorAll("[data-quick-view]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.quickView === mode);
+      });
+    }
+
+    function setDrawerOpen(open) {
+      state.drawerOpen = open;
+      if (!open) state.openMenuThreadId = null;
+      $("drawer").classList.toggle("open", open);
+      $("drawerScrim").classList.toggle("open", open);
+      const toggleBtn = $("openDrawerBtn");
+      toggleBtn.classList.toggle("pushed", open);
+      toggleBtn.setAttribute("aria-label", open ? "收起侧栏" : "展开侧栏");
+      toggleBtn.setAttribute("title", open ? "收起侧栏" : "展开侧栏");
+      syncUnreadDot();
+      syncQuickViewButtons();
+    }
+
+    function syncUnreadDot() {
+      const current = getCurrentThread();
+      const totalUnread = state.showUnread
+        ? state.threads.reduce((acc, t) => acc + (t.archived || t.id === current.id ? 0 : t.unread), 0)
+        : 0;
+      $("unreadDot").hidden = state.drawerOpen || totalUnread <= 0;
+    }
+
+    function setSettingsOpen(open) {
+      state.settingsOpen = open;
+      if (open) {
+        state.archivedExpanded = false;
+        setDrawerOpen(false);
+      }
+      $("settingsScreen").classList.toggle("open", open);
+      $("statusBar").classList.toggle("solid", open);
+      syncQuickViewButtons();
+      renderSettingsArchived();
+    }
+
+    function getCurrentThread() {
+      return state.threads.find((t) => t.id === state.currentThreadId) || state.threads[0];
+    }
+
+    function renderChat() {
+      const current = getCurrentThread();
+      $("threadTitleText").textContent = current.title;
+      $("threadArchivedTag").hidden = !current.archived;
+      $("reconnectingTag").hidden = !state.reconnecting;
+
+      syncUnreadDot();
+
+      $("activeComposer").hidden = current.archived;
+      $("archivedComposer").hidden = !current.archived;
+
+      const list = state.messagesByThread[current.id] || [
+        {
+          role: "assistant",
+          text: `已进入「${current.title}」。顶部悬浮按钮与网页端保持一致，随时可点击左上角展开侧栏。`,
+          meta: "deepseek-v4.1-flash · 0.9s",
+        },
+      ];
+
+      const container = $("chatScroll");
+      container.innerHTML = "";
+      for (const msg of list) {
+        const row = document.createElement("div");
+        row.className = `msg-row ${msg.role}`;
+
+        if (msg.sourceTag) {
+          const tag = document.createElement("div");
+          tag.className = "msg-source-tag";
+          tag.textContent = msg.sourceTag;
+          row.appendChild(tag);
+        }
+
+        const bubble = document.createElement("div");
+        bubble.className = "msg-bubble";
+        bubble.textContent = msg.text;
+
+        if (msg.bullets) {
+          const ul = document.createElement("ul");
+          ul.className = "msg-list";
+          for (const b of msg.bullets) {
+            const li = document.createElement("li");
+            li.textContent = b;
+            ul.appendChild(li);
+          }
+          bubble.appendChild(ul);
+        }
+
+        row.appendChild(bubble);
+
+        if (msg.meta) {
+          const meta = document.createElement("div");
+          meta.className = "msg-meta";
+          meta.textContent = msg.meta;
+          row.appendChild(meta);
+        }
+        container.appendChild(row);
+      }
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function renderDrawer() {
+      const q = state.searchQuery.trim().toLowerCase();
+      $("clearSearchBtn").hidden = q.length === 0;
+      $("drawerConnDot").classList.toggle("reconnecting", state.reconnecting);
+      $("drawerConnText").textContent = state.reconnecting ? "正在重连..." : "实时已连接";
+
+      const mainThread = state.threads.find((t) => t.isMain);
+      const activeSideThreads = state.threads.filter((t) => !t.isMain && !t.archived);
+      const filteredSideThreads = q
+        ? activeSideThreads.filter((t) => t.title.toLowerCase().includes(q))
+        : activeSideThreads;
+
+      const listEl = $("drawerList");
+      listEl.innerHTML = "";
+
+      // When not searching, show main thread first; when searching, focus on matching side threads
+      if (!q && mainThread) {
+        listEl.appendChild(buildThreadRow(mainThread));
+      }
+
+      if (activeSideThreads.length > 0) {
+        const label = document.createElement("div");
+        label.className = "drawer-section-label";
+        label.innerHTML = q
+          ? `<span>搜索旁聊结果</span><span>${filteredSideThreads.length} / ${activeSideThreads.length}</span>`
+          : `<span>旁聊</span><span>${activeSideThreads.length}</span>`;
+        listEl.appendChild(label);
+      }
+
+      if (filteredSideThreads.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "drawer-empty";
+        empty.textContent = q ? `未找到包含「${state.searchQuery.trim()}」的旁聊` : "暂无旁聊，可点击右下角 + 新建";
+        listEl.appendChild(empty);
+      } else {
+        for (const t of filteredSideThreads) {
+          listEl.appendChild(buildThreadRow(t));
+        }
+      }
+
+      if (!q && state.proposedThreads.length > 0) {
+        const pLabel = document.createElement("div");
+        pLabel.className = "drawer-section-label";
+        pLabel.innerHTML = `<span>建议新建的旁聊</span>`;
+        listEl.appendChild(pLabel);
+
+        for (const p of state.proposedThreads) {
+          const row = document.createElement("div");
+          row.className = "proposed-item";
+          row.innerHTML = `<span class="proposed-title">${escapeHtml(p.title)}</span>`;
+          const btn = document.createElement("button");
+          btn.className = "text-action-btn";
+          btn.type = "button";
+          btn.textContent = "开启";
+          btn.addEventListener("click", () => {
+            state.proposedThreads = state.proposedThreads.filter((x) => x.id !== p.id);
+            const newId = "t-" + Date.now();
+            state.threads.splice(1, 0, {
+              id: newId,
+              title: p.title,
+              isMain: false,
+              archived: false,
+              busy: false,
+              unread: 0,
+            });
+            selectThread(newId);
+            showToast(`已开启旁聊「${p.title}」`);
+          });
+          row.appendChild(btn);
+          listEl.appendChild(row);
+        }
+      }
+    }
+
+    function buildThreadRow(thread) {
+      const selected = thread.id === state.currentThreadId;
+      const item = document.createElement("div");
+      item.className = "thread-item" + (selected ? " selected" : "");
+
+      const iconSvg = thread.isMain
+        ? `<svg class="thread-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`
+        : `<svg class="thread-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>`;
+
+      item.innerHTML = `
+        ${iconSvg}
+        <div class="thread-item-main">
+          <div class="thread-item-title">${escapeHtml(thread.title)}</div>
+          ${thread.busy ? `<div class="thread-item-busy">回复中</div>` : ""}
+        </div>
+      `;
+
+      if (state.showUnread && thread.unread > 0 && !selected) {
+        const badge = document.createElement("span");
+        badge.className = "unread-badge";
+        badge.textContent = String(thread.unread);
+        item.appendChild(badge);
+      }
+
+      if (!thread.isMain) {
+        const moreBtn = document.createElement("button");
+        moreBtn.className = "thread-more-btn";
+        moreBtn.type = "button";
+        moreBtn.setAttribute("aria-label", "更多操作");
+        moreBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.7"></circle><circle cx="12" cy="12" r="1.7"></circle><circle cx="12" cy="19" r="1.7"></circle></svg>`;
+        moreBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.openMenuThreadId = state.openMenuThreadId === thread.id ? null : thread.id;
+          renderDrawer();
+        });
+        item.appendChild(moreBtn);
+      }
+
+      item.addEventListener("click", () => {
+        selectThread(thread.id);
+      });
+
+      if (state.openMenuThreadId === thread.id) {
+        const menu = document.createElement("div");
+        menu.className = "popup-menu";
+        menu.addEventListener("click", (e) => e.stopPropagation());
+
+        const renameBtn = document.createElement("button");
+        renameBtn.type = "button";
+        renameBtn.textContent = "改名";
+        renameBtn.addEventListener("click", () => {
+          state.openMenuThreadId = null;
+          renderDrawer();
+          openModal({ type: "rename", threadId: thread.id, initial: thread.title });
+        });
+
+        const archiveBtn = document.createElement("button");
+        archiveBtn.type = "button";
+        archiveBtn.textContent = "归档";
+        archiveBtn.addEventListener("click", () => {
+          state.openMenuThreadId = null;
+          thread.archived = true;
+          thread.archivedAt = "刚刚归档";
+          if (state.currentThreadId === thread.id) {
+            state.currentThreadId = "main";
+          }
+          renderAll();
+          showToast("已归档，可在「设置 → 已归档会话」查看");
+        });
+
+        menu.appendChild(renameBtn);
+        menu.appendChild(archiveBtn);
+        item.appendChild(menu);
+      }
+
+      return item;
+    }
+
+    function renderSettingsArchived() {
+      const archived = state.threads.filter((t) => t.archived);
+      $("settingsArchivedCount").textContent = String(archived.length);
+      $("toggleArchivedBtn").textContent = state.archivedExpanded ? "收起" : "展开";
+      const listEl = $("settingsArchivedList");
+      listEl.hidden = !state.archivedExpanded;
+      listEl.innerHTML = "";
+
+      if (archived.length === 0) {
+        listEl.innerHTML = `<div class="drawer-empty" style="padding: 12px 0;">暂无已归档会话</div>`;
+        return;
+      }
+
+      for (const t of archived) {
+        const row = document.createElement("div");
+        row.className = "archived-row";
+        row.innerHTML = `
+          <div class="archived-info">
+            <div class="archived-title">${escapeHtml(t.title)}</div>
+            <div class="archived-time">${escapeHtml(t.archivedAt || "已归档")}</div>
+          </div>
+        `;
+        const actions = document.createElement("div");
+        actions.className = "archived-actions";
+
+        const viewBtn = document.createElement("button");
+        viewBtn.className = "btn-ghost-sm";
+        viewBtn.type = "button";
+        viewBtn.textContent = "查看";
+        viewBtn.addEventListener("click", () => {
+          state.currentThreadId = t.id;
+          setSettingsOpen(false);
+          renderAll();
+        });
+
+        const restoreBtn = document.createElement("button");
+        restoreBtn.className = "btn-restore-sm";
+        restoreBtn.type = "button";
+        restoreBtn.textContent = "恢复";
+        restoreBtn.addEventListener("click", () => {
+          t.archived = false;
+          renderAll();
+          showToast(`已恢复「${t.title}」到侧栏`);
+        });
+
+        actions.appendChild(viewBtn);
+        actions.appendChild(restoreBtn);
+        row.appendChild(actions);
+        listEl.appendChild(row);
+      }
+    }
+
+    function selectThread(threadId) {
+      state.currentThreadId = threadId;
+      const target = state.threads.find((t) => t.id === threadId);
+      if (target) target.unread = 0;
+      setDrawerOpen(false);
+      renderAll();
+    }
+
+    function openModal(config) {
+      modalMode = config;
+      $("modalTitle").textContent = config.type === "rename" ? "重命名旁聊" : "新建旁聊";
+      $("modalConfirmBtn").textContent = config.type === "rename" ? "保存" : "创建";
+      $("modalInput").value = config.initial || "";
+      $("phoneModalBackdrop").hidden = false;
+      setTimeout(() => $("modalInput").focus(), 40);
+    }
+
+    function closeModal() {
+      modalMode = null;
+      $("phoneModalBackdrop").hidden = true;
+    }
+
+    function confirmModal() {
+      const value = $("modalInput").value.trim();
+      if (!value) return;
+      if (modalMode?.type === "create") {
+        const newId = "t-" + Date.now();
+        state.threads.splice(1, 0, {
+          id: newId,
+          title: value,
+          isMain: false,
+          archived: false,
+          busy: false,
+          unread: 0,
+        });
+        state.searchQuery = "";
+        $("threadSearchInput").value = "";
+        closeModal();
+        selectThread(newId);
+        showToast(`已新建旁聊「${value}」`);
+      } else if (modalMode?.type === "rename") {
+        const target = state.threads.find((t) => t.id === modalMode.threadId);
+        if (target) target.title = value;
+        closeModal();
+        renderAll();
+        showToast("已更新旁聊名称");
+      }
+    }
+
+    function escapeHtml(str) {
+      return str
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+
+    function renderAll() {
+      renderChat();
+      renderDrawer();
+      renderSettingsArchived();
+    }
+
+    // Event bindings
+    $("openDrawerBtn").addEventListener("click", () => setDrawerOpen(!state.drawerOpen));
+    $("drawerScrim").addEventListener("click", () => setDrawerOpen(false));
+    $("drawer").addEventListener("click", () => {
+      if (state.openMenuThreadId) {
+        state.openMenuThreadId = null;
+        renderDrawer();
+      }
+    });
+
+    $("threadTitlePill").addEventListener("click", () => {
+      const current = getCurrentThread();
+      showToast(`当前会话：${current.title}`);
+    });
+
+    $("drawerSettingsBtn").addEventListener("click", () => setSettingsOpen(true));
+    $("closeSettingsBtn").addEventListener("click", () => setSettingsOpen(false));
+
+    $("threadSearchInput").addEventListener("input", (e) => {
+      state.searchQuery = e.target.value;
+      renderDrawer();
+    });
+
+    $("clearSearchBtn").addEventListener("click", () => {
+      state.searchQuery = "";
+      $("threadSearchInput").value = "";
+      $("threadSearchInput").focus();
+      renderDrawer();
+    });
+
+    $("newThreadBtn").addEventListener("click", () => openModal({ type: "create" }));
+    $("modalCancelBtn").addEventListener("click", closeModal);
+    $("modalConfirmBtn").addEventListener("click", confirmModal);
+    $("modalInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") confirmModal();
+      if (e.key === "Escape") closeModal();
+    });
+    $("phoneModalBackdrop").addEventListener("click", (e) => {
+      if (e.target === $("phoneModalBackdrop")) closeModal();
+    });
+
+    $("archivedCardHead").addEventListener("click", () => {
+      state.archivedExpanded = !state.archivedExpanded;
+      renderSettingsArchived();
+    });
+
+    $("restoreCurrentBtn").addEventListener("click", () => {
+      const current = getCurrentThread();
+      current.archived = false;
+      renderAll();
+      showToast(`已恢复「${current.title}」`);
+    });
+
+    $("sendBtn").addEventListener("click", () => {
+      const text = $("composerInput").value.trim();
+      if (!text) return;
+      const current = getCurrentThread();
+      if (!state.messagesByThread[current.id]) {
+        state.messagesByThread[current.id] = [];
+      }
+      state.messagesByThread[current.id].push({ role: "user", text });
+      $("composerInput").value = "";
+      renderChat();
+    });
+
+    $("composerInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") $("sendBtn").click();
+    });
+
+    $("attachBtn").addEventListener("click", () => showToast("附件选择（相册 / 拍照 / 文档）"));
+    $("logoutDemoBtn").addEventListener("click", () => showToast("Demo 模式：退出登录仅作占位展示"));
+
+    document.querySelectorAll("#settingsThemeSeg button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const choice = btn.dataset.themeChoice;
+        applyTheme(choice === "dark" ? "dark" : "light");
+      });
+    });
+
+    // Workbench quick controls
+    document.querySelectorAll("[data-quick-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const view = btn.dataset.quickView;
+        if (view === "chat") {
+          setSettingsOpen(false);
+          setDrawerOpen(false);
+        } else if (view === "drawer") {
+          setSettingsOpen(false);
+          setDrawerOpen(true);
+        } else if (view === "settings") {
+          setSettingsOpen(true);
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-quick-theme]").forEach((btn) => {
+      btn.addEventListener("click", () => applyTheme(btn.dataset.quickTheme));
+    });
+
+    $("toggleUnreadSim").addEventListener("click", () => {
+      state.showUnread = !state.showUnread;
+      $("toggleUnreadSim").classList.toggle("active", state.showUnread);
+      $("toggleUnreadSim").textContent = `未读红点：${state.showUnread ? "开" : "关"}`;
+      renderAll();
+    });
+
+    $("toggleReconnSim").addEventListener("click", () => {
+      state.reconnecting = !state.reconnecting;
+      $("toggleReconnSim").classList.toggle("active", state.reconnecting);
+      $("toggleReconnSim").textContent = `重连提示：${state.reconnecting ? "开" : "关"}`;
+      renderAll();
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>
