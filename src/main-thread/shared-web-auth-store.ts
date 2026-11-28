@@ -4,7 +4,25 @@ import { DatabaseSync } from "node:sqlite";
 import { derive } from "./web-auth-store.ts";
 
 type Verifier = { salt: Uint8Array; verifier: Uint8Array };
+export type DevicePlatform = "android" | "ios" | "macos" | "other";
+export type DeviceTokenRecord = {
+	id: string;
+	username: string;
+	deviceName: string;
+	platform: DevicePlatform;
+	createdAt: number;
+	lastSeenAt: number;
+};
+type RawDeviceRow = {
+	id: string;
+	username: string;
+	device_name: string;
+	platform: DevicePlatform;
+	created_at: number;
+	last_seen_at: number;
+};
 const dummySalt = randomBytes(32);
+const touchIntervalMs = 60_000;
 
 export class SharedWebAuthStore {
 	readonly #db: DatabaseSync;
@@ -22,6 +40,16 @@ export class SharedWebAuthStore {
 					digest TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES account(username), expires_at INTEGER NOT NULL
 				) STRICT;
 				CREATE INDEX IF NOT EXISTS login_expiry ON login(expires_at);
+				CREATE TABLE IF NOT EXISTS device_token (
+					id TEXT PRIMARY KEY,
+					digest TEXT NOT NULL UNIQUE,
+					username TEXT NOT NULL REFERENCES account(username),
+					device_name TEXT NOT NULL,
+					platform TEXT NOT NULL CHECK (platform IN ('android', 'ios', 'macos', 'other')),
+					created_at INTEGER NOT NULL,
+					last_seen_at INTEGER NOT NULL
+				) STRICT;
+				CREATE INDEX IF NOT EXISTS device_token_user ON device_token(username);
 			`);
 		} catch (error) {
 			this.#db.close();
@@ -63,6 +91,7 @@ export class SharedWebAuthStore {
 				ON CONFLICT(username) DO UPDATE SET salt = excluded.salt, verifier = excluded.verifier`)
 				.run(username, salt, verifier);
 			this.#db.prepare("DELETE FROM login WHERE username = ?").run(username);
+			this.#db.prepare("DELETE FROM device_token WHERE username = ?").run(username);
 			this.#db.exec("COMMIT");
 		} catch (error) {
 			this.#db.exec("ROLLBACK");
@@ -77,7 +106,10 @@ export class SharedWebAuthStore {
 				.prepare("UPDATE account SET enabled = ? WHERE username = ?")
 				.run(mode === "enable" ? 1 : 0, username);
 			if (update.changes !== 1) throw new Error("Account does not exist");
-			if (mode === "disable") this.#db.prepare("DELETE FROM login WHERE username = ?").run(username);
+			if (mode === "disable") {
+				this.#db.prepare("DELETE FROM login WHERE username = ?").run(username);
+				this.#db.prepare("DELETE FROM device_token WHERE username = ?").run(username);
+			}
 			this.#db.exec("COMMIT");
 		} catch (error) {
 			this.#db.exec("ROLLBACK");
@@ -136,4 +168,85 @@ export class SharedWebAuthStore {
 		const key = await derive(password, account?.salt ?? dummySalt);
 		return Boolean(account && timingSafeEqual(key, account.verifier));
 	}
+
+	async issueDeviceToken(
+		candidate: { username: string; password: string },
+		info: { id: string; digest: string; deviceName: string; platform: DevicePlatform; now: number },
+	): Promise<DeviceTokenRecord | undefined> {
+		const account = this.#db
+			.prepare("SELECT salt, verifier FROM account WHERE username = ? AND enabled = 1")
+			.get(candidate.username) as Verifier | undefined;
+		const key = await derive(candidate.password, account?.salt ?? dummySalt);
+		if (!account || !timingSafeEqual(key, account.verifier)) return undefined;
+		const result = this.#db
+			.prepare(`INSERT INTO device_token (id, digest, username, device_name, platform, created_at, last_seen_at)
+				SELECT ?, ?, username, ?, ?, ?, ? FROM account
+				WHERE username = ? AND enabled = 1 AND salt = ?`)
+			.run(
+				info.id,
+				info.digest,
+				info.deviceName,
+				info.platform,
+				info.now,
+				info.now,
+				candidate.username,
+				account.salt,
+			);
+		if (result.changes !== 1) return undefined;
+		return {
+			id: info.id,
+			username: candidate.username,
+			deviceName: info.deviceName,
+			platform: info.platform,
+			createdAt: info.now,
+			lastSeenAt: info.now,
+		};
+	}
+
+	deviceSession(digest: string): DeviceTokenRecord | undefined {
+		const row = this.#db
+			.prepare(`SELECT d.id, d.username, d.device_name, d.platform, d.created_at, d.last_seen_at
+				FROM device_token d JOIN account a USING (username)
+				WHERE d.digest = ? AND a.enabled = 1`)
+			.get(digest) as RawDeviceRow | undefined;
+		return row ? toDeviceRecord(row) : undefined;
+	}
+
+	touchDevice(digest: string, now: number): void {
+		this.#db
+			.prepare("UPDATE device_token SET last_seen_at = ? WHERE digest = ? AND last_seen_at <= ?")
+			.run(now, digest, now - touchIntervalMs);
+	}
+
+	listDevices(username: string): DeviceTokenRecord[] {
+		const rows = this.#db
+			.prepare(`SELECT id, username, device_name, platform, created_at, last_seen_at
+				FROM device_token WHERE username = ? ORDER BY last_seen_at DESC, created_at DESC`)
+			.all(username) as RawDeviceRow[];
+		return rows.map(toDeviceRecord);
+	}
+
+	removeDeviceByDigest(digest: string): boolean {
+		return this.#db.prepare("DELETE FROM device_token WHERE digest = ?").run(digest).changes === 1;
+	}
+
+	removeDeviceById(username: string, id: string): string | undefined {
+		const row = this.#db.prepare("SELECT digest FROM device_token WHERE username = ? AND id = ?").get(username, id) as
+			| { digest: string }
+			| undefined;
+		if (!row) return undefined;
+		const { changes } = this.#db.prepare("DELETE FROM device_token WHERE username = ? AND id = ?").run(username, id);
+		return changes === 1 ? row.digest : undefined;
+	}
+}
+
+function toDeviceRecord(row: RawDeviceRow): DeviceTokenRecord {
+	return {
+		id: row.id,
+		username: row.username,
+		deviceName: row.device_name,
+		platform: row.platform,
+		createdAt: row.created_at,
+		lastSeenAt: row.last_seen_at,
+	};
 }

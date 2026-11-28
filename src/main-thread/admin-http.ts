@@ -30,6 +30,7 @@ export class AdminControlPlane {
 	readonly #authStore: SharedWebAuthStore;
 	readonly #adminStore: AdminModelStore;
 	readonly #backends: ReadonlyMap<string, string>;
+	readonly #onUserRevoked: ((username: string) => void) | undefined;
 	readonly #pushedVersions = new Map<ManagedUser, number>();
 	#retryTimer: NodeJS.Timeout | undefined;
 	#bootstrapping: Promise<void> | undefined;
@@ -37,10 +38,16 @@ export class AdminControlPlane {
 	#bootstrapAttempted = false;
 	#closed = false;
 
-	constructor(authStore: SharedWebAuthStore, adminStore: AdminModelStore, backends: ReadonlyMap<string, string>) {
+	constructor(
+		authStore: SharedWebAuthStore,
+		adminStore: AdminModelStore,
+		backends: ReadonlyMap<string, string>,
+		onUserRevoked?: (username: string) => void,
+	) {
 		this.#authStore = authStore;
 		this.#adminStore = adminStore;
 		this.#backends = backends;
+		this.#onUserRevoked = onUserRevoked;
 	}
 
 	start(): void {
@@ -374,6 +381,7 @@ export class AdminControlPlane {
 					return json(response, 400, { error: "请指定启用或停用。" });
 				}
 				this.#authStore.setAccess(username, body.mode);
+				if (body.mode === "disable") this.#onUserRevoked?.(username);
 				return json(response, 200, { ok: true, accounts: this.#authStore.listAccounts() });
 			}
 
@@ -382,6 +390,7 @@ export class AdminControlPlane {
 				return json(response, 400, { error: "新密码须至少 9 个字符，包含字母和数字，且不超过 1024 字节。" });
 			}
 			await this.#authStore.setPassword(username, newPassword);
+			this.#onUserRevoked?.(username);
 			return json(response, 200, { ok: true, selfRevoked: username === "assistant" });
 		}
 

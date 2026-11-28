@@ -18,7 +18,7 @@ import { outputTool } from "./output-tool.ts";
 import type { TypstConfig } from "./output-typst.ts";
 import { openPiSession } from "./pi-session.ts";
 import { ProactiveRunner, type ProactiveRunnerOptions } from "./proactive-runner.ts";
-import { ProactiveStore } from "./proactive-store.ts";
+import { type ProactiveNotification, ProactiveStore } from "./proactive-store.ts";
 import { scheduledJobsTool } from "./proactive-tool.ts";
 import { ReplySlots } from "./reply-slots.ts";
 import { hasPendingRequests } from "./request-store.ts";
@@ -222,6 +222,10 @@ export class ThreadDirectory {
 
 	subscribeToNotifications(listener: () => void): () => void {
 		return this.#proactive.subscribeNotifications(listener);
+	}
+
+	subscribeToNotificationAdded(listener: (notification: ProactiveNotification) => void): () => void {
+		return this.#proactive.subscribeNotificationAdded(listener);
 	}
 
 	get memory(): MemoryStore | undefined {

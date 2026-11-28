@@ -40,11 +40,67 @@ export function streamDirectory(
 	);
 }
 
+export function streamClientEvents(
+	directory: ThreadDirectory | undefined,
+	response: ServerResponse,
+	options: { afterNotificationSeq?: number; authorized?: () => boolean } = {},
+): void {
+	const summary = directory?.proactive?.notificationSummary() ?? { unreadTotal: 0, byThread: {}, items: [] };
+	const latestNotificationSeq = directory?.proactive?.latestNotificationSeq() ?? 0;
+	const ready = {
+		serverTime: Date.now(),
+		latestNotificationSeq,
+		unreadTotal: summary.unreadTotal,
+		byThread: summary.byThread,
+		threads: directory?.list() ?? [{ id: "main", title: "主会话", state: "active" }],
+		models: directory?.models?.publicState() ?? { defaultModelKey: null, models: [] },
+	};
+	stream(
+		response,
+		"ready",
+		ready,
+		(send, sendWithId) => {
+			if (!directory) return () => {};
+			let lastSentSeq = options.afterNotificationSeq ?? latestNotificationSeq;
+			const emitNotification = (notification: { seq: number }) => {
+				if (notification.seq <= lastSentSeq) return;
+				lastSentSeq = notification.seq;
+				sendWithId("notification", notification, String(notification.seq));
+			};
+			if (options.afterNotificationSeq !== undefined && directory.proactive) {
+				for (const item of directory.proactive.listNotificationsAfter(options.afterNotificationSeq)) {
+					emitNotification(item);
+				}
+			}
+			const added = directory.subscribeToNotificationAdded(emitNotification);
+			const notifications = directory.subscribeToNotifications(() => {
+				if (directory.proactive) send("notifications_summary", directory.proactive.notificationSummary());
+			});
+			const threads = directory.subscribe(() => send("directory", directory.list()));
+			const tasks = directory.subscribeToTasks(() => send("tasks", {}));
+			const models = directory.subscribeToModels(() => {
+				if (directory.models) send("models", directory.models.publicState());
+			});
+			return () => {
+				added();
+				notifications();
+				threads();
+				tasks();
+				models();
+			};
+		},
+		options.authorized,
+	);
+}
+
 function stream(
 	response: ServerResponse,
 	type: string,
 	snapshot: object,
-	subscribe: (send: (type: string, data: object) => void) => () => void,
+	subscribe: (
+		send: (type: string, data: object) => void,
+		sendWithId: (type: string, data: object, id: string) => void,
+	) => () => void,
 	authorized: (() => boolean) | undefined,
 ): void {
 	if (authorized && !authorized()) {
@@ -57,8 +113,10 @@ function stream(
 		"X-Accel-Buffering": "no",
 	});
 	const send = (type: string, data: object) => write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+	const sendWithId = (type: string, data: object, id: string) =>
+		write(`id: ${id}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
 	send(type, snapshot);
-	const unsubscribe = subscribe(send);
+	const unsubscribe = subscribe(send, sendWithId);
 	const heartbeat = setInterval(() => write(": heartbeat\n\n"), 15_000);
 	response.once("close", () => {
 		clearInterval(heartbeat);

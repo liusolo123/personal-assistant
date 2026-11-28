@@ -49,6 +49,7 @@ export type JobRun = {
 };
 
 export type ProactiveNotification = {
+	seq: number;
 	id: string;
 	kind: NotificationKind;
 	title: string;
@@ -97,6 +98,7 @@ type RawRunRow = {
 };
 
 type RawNotificationRow = {
+	seq: number;
 	id: string;
 	kind: NotificationKind;
 	title: string;
@@ -123,6 +125,7 @@ export class ProactiveStore {
 	readonly #now: () => number;
 	readonly #taskListeners = new Set<() => void>();
 	readonly #notificationListeners = new Set<() => void>();
+	readonly #notificationAddedListeners = new Set<(notification: ProactiveNotification) => void>();
 
 	constructor(dataDir: string, timeZone = "Asia/Shanghai", now = Date.now) {
 		this.#timeZone = timeZone;
@@ -211,12 +214,21 @@ export class ProactiveStore {
 		return () => this.#notificationListeners.delete(listener);
 	}
 
+	subscribeNotificationAdded(listener: (notification: ProactiveNotification) => void): () => void {
+		this.#notificationAddedListeners.add(listener);
+		return () => this.#notificationAddedListeners.delete(listener);
+	}
+
 	#emitTasks(): void {
 		for (const listener of this.#taskListeners) listener();
 	}
 
 	#emitNotifications(): void {
 		for (const listener of this.#notificationListeners) listener();
+	}
+
+	#emitNotificationAdded(notification: ProactiveNotification): void {
+		for (const listener of this.#notificationAddedListeners) listener(notification);
 	}
 
 	activeJobCount(): number {
@@ -483,9 +495,23 @@ export class ProactiveStore {
 				"DELETE FROM notifications WHERE seq NOT IN (SELECT seq FROM notifications ORDER BY seq DESC LIMIT ?)",
 			)
 			.run(maxNotificationsRetained);
-		this.#emitNotifications();
 		const row = this.#db.prepare("SELECT * FROM notifications WHERE id = ?").get(id) as RawNotificationRow;
-		return toNotification(row);
+		const notification = toNotification(row);
+		this.#emitNotifications();
+		this.#emitNotificationAdded(notification);
+		return notification;
+	}
+
+	latestNotificationSeq(): number {
+		const row = this.#db.prepare("SELECT MAX(seq) AS seq FROM notifications").get() as { seq: number | null };
+		return row.seq ?? 0;
+	}
+
+	listNotificationsAfter(afterSeq: number, limit = 50): ProactiveNotification[] {
+		const rows = this.#db
+			.prepare("SELECT * FROM notifications WHERE seq > ? ORDER BY seq ASC LIMIT ?")
+			.all(afterSeq, limit) as RawNotificationRow[];
+		return rows.map(toNotification);
 	}
 
 	notificationSummary(limit = 30): NotificationSummary {
@@ -562,6 +588,7 @@ function toRun(row: RawRunRow): JobRun {
 
 function toNotification(row: RawNotificationRow): ProactiveNotification {
 	return {
+		seq: row.seq,
 		id: row.id,
 		kind: row.kind,
 		title: row.title,
