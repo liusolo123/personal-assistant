@@ -16,6 +16,8 @@ import { memoryTool } from "./memory-tool.ts";
 import { type EffectiveUserPolicy, ModelPolicyManager, readBootstrapModel } from "./model-policy.ts";
 import { outputTool } from "./output-tool.ts";
 import type { TypstConfig } from "./output-typst.ts";
+import { personaContext } from "./persona-context.ts";
+import { PersonaStore } from "./persona-store.ts";
 import { openPiSession } from "./pi-session.ts";
 import { ProactiveRunner, type ProactiveRunnerOptions } from "./proactive-runner.ts";
 import { type ProactiveNotification, ProactiveStore } from "./proactive-store.ts";
@@ -68,7 +70,8 @@ type Options = {
 		goals: ReturnType<typeof goalTools>,
 		search: ReturnType<typeof webSearchTools>,
 		output: ReturnType<typeof outputTool>,
-		scheduledJobs?: ReturnType<typeof scheduledJobsTool>,
+		scheduledJobs: ReturnType<typeof scheduledJobsTool> | undefined,
+		persona: ReturnType<typeof personaContext>,
 	) => Promise<AgentSession>;
 };
 
@@ -92,6 +95,7 @@ export class ThreadDirectory {
 	#memory: MemoryStore | undefined;
 	#goals: GoalStore | undefined;
 	#models: ModelPolicyManager | undefined;
+	#persona: PersonaStore;
 	#proactive: ProactiveStore;
 	#proactiveRunner: ProactiveRunner;
 	#closing = false;
@@ -129,6 +133,7 @@ export class ThreadDirectory {
 		}
 		const interval = Math.max(50, Math.min(this.#idleTimeoutMs, 60_000));
 		this.#evictTimer = setInterval(() => this.#evict(), interval).unref();
+		this.#persona = new PersonaStore(this.#dataDir, options.now);
 		this.#proactive = new ProactiveStore(this.#dataDir, options.timeZone ?? "Asia/Shanghai", options.now);
 		this.#proactiveRunner = new ProactiveRunner({
 			dataDir: this.#dataDir,
@@ -136,6 +141,7 @@ export class ThreadDirectory {
 			mainThread: () => this.thread("main"),
 			memory: () => this.memory,
 			goals: () => this.goals,
+			persona: () => this.persona,
 			models: () => this.models,
 			search: options.search,
 			enableWorkspaceTools: options.enableWorkspaceTools,
@@ -238,6 +244,14 @@ export class ThreadDirectory {
 
 	get models(): ModelPolicyManager | undefined {
 		return this.#closing ? undefined : this.#models;
+	}
+
+	get persona(): PersonaStore | undefined {
+		return this.#closing ? undefined : this.#persona;
+	}
+
+	subscribeToPersona(listener: () => void): () => void {
+		return this.#persona.subscribe(listener);
 	}
 
 	subscribeToModels(listener: () => void): () => void {
@@ -470,6 +484,7 @@ export class ThreadDirectory {
 						const memoryStore = getMemory();
 						const context = memoryContext(memoryStore, () => worker?.memoryAccess);
 						const memory = { extension: context.extension, tool: memoryTool(memoryStore, context, source) };
+						const persona = personaContext(this.#persona);
 						const goals = goalTools(
 							this.#goals,
 							id,
@@ -530,6 +545,7 @@ export class ThreadDirectory {
 								search,
 								output,
 								scheduledJobs,
+								persona,
 							);
 						const workspace = workspaceDir ? workspaceTools(workspaceDir, () => worker?.workspaceAccess) : [];
 						const fetch =
@@ -556,7 +572,7 @@ export class ThreadDirectory {
 							modelSelection: this.#models ? undefined : process.env.ASSISTANT_MODEL,
 							customTools,
 							tools: customTools.map(({ name }) => name),
-							extensions: [history.extension, memory.extension, goals.extension],
+							extensions: [history.extension, memory.extension, goals.extension, persona.extension],
 						});
 					},
 				});

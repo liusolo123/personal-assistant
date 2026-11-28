@@ -16,6 +16,7 @@ import { MainThread, maxPageLimit } from "./main-thread.ts";
 import type { MemoryStore } from "./memory-store.ts";
 import { type EffectiveUserPolicy, validThinkingLevel } from "./model-policy.ts";
 import { outputMimeTypes } from "./output-formats.ts";
+import { parsePersonaInput } from "./persona-store.ts";
 import { describeSchedule, parseSchedule } from "./proactive-schedule.ts";
 import { maxActiveJobs, validJobBody, validJobTitle } from "./proactive-store.ts";
 import { streamClientEvents, streamDirectory, streamMainThread } from "./sse.ts";
@@ -138,6 +139,10 @@ async function route(
 	}
 	if (directory && /^\/api\/notifications(?:[/?]|$)/.test(url)) {
 		await manageNotifications(directory, new URL(`http://localhost${url}`), request, response);
+		return;
+	}
+	if (directory && /^\/api\/persona(?:[/?]|$)/.test(url)) {
+		await managePersona(directory, new URL(`http://localhost${url}`), request, response);
 		return;
 	}
 	if (
@@ -904,6 +909,39 @@ async function manageNotifications(
 		return json(response, 200, store.notificationSummary());
 	}
 	json(response, 404, { error: "通知操作不存在。" });
+}
+
+async function managePersona(
+	directory: ThreadDirectory,
+	url: URL,
+	request: IncomingMessage,
+	response: ServerResponse,
+): Promise<void> {
+	const store = directory.persona;
+	if (!store) return json(response, 503, { error: "角色设定暂时不可用。" });
+	if (url.pathname !== "/api/persona") return json(response, 404, { error: "角色设定操作不存在。" });
+	if (request.method === "GET") {
+		json(response, 200, store.snapshot());
+		return;
+	}
+	if (request.method !== "PUT") {
+		json(response, 405, { error: "不支持此操作。" });
+		return;
+	}
+	const body = await readBody(request, response);
+	if (body === undefined) return;
+	const parsed = parsePersonaInput(body);
+	if (!parsed.ok) return json(response, 400, { error: "角色设定格式不正确。", fields: parsed.fields });
+	const outcome = store.save(parsed.fields, parsed.version);
+	if (outcome.kind === "conflict") {
+		json(response, 409, {
+			kind: "conflict",
+			error: "角色设定已在其他端更新，请刷新后重试。",
+			latest: outcome.snapshot,
+		});
+		return;
+	}
+	json(response, 200, outcome.snapshot);
 }
 
 async function manageMemory(

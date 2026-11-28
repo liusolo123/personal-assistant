@@ -24,6 +24,9 @@ export function streamDirectory(
 			const models = directory.subscribeToModels(() => {
 				if (directory.models) send("models", directory.models.publicState());
 			});
+			const persona = directory.subscribeToPersona(() => {
+				if (directory.persona) send("persona", directory.persona.snapshot());
+			});
 			const tasks = directory.subscribeToTasks(() => send("tasks", {}));
 			const notifications = directory.subscribeToNotifications(() => {
 				if (directory.proactive) send("notifications", directory.proactive.notificationSummary());
@@ -32,6 +35,7 @@ export function streamDirectory(
 				threads();
 				goals();
 				models();
+				persona();
 				tasks();
 				notifications();
 			};
@@ -54,6 +58,7 @@ export function streamClientEvents(
 		byThread: summary.byThread,
 		threads: directory?.list() ?? [{ id: "main", title: "主会话", state: "active" }],
 		models: directory?.models?.publicState() ?? { defaultModelKey: null, models: [] },
+		persona: directory?.persona?.snapshot() ?? null,
 	};
 	stream(
 		response,
@@ -81,12 +86,16 @@ export function streamClientEvents(
 			const models = directory.subscribeToModels(() => {
 				if (directory.models) send("models", directory.models.publicState());
 			});
+			const persona = directory.subscribeToPersona(() => {
+				if (directory.persona) send("persona", directory.persona.snapshot());
+			});
 			return () => {
 				added();
 				notifications();
 				threads();
 				tasks();
 				models();
+				persona();
 			};
 		},
 		options.authorized,

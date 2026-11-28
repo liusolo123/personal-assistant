@@ -250,6 +250,101 @@ test("aggregated client event stream pushes live events and replays missed notif
 	await reader3.cancel();
 });
 
+test("persona API agrees across web and device paths, stays isolated per account, and streams events", async (t) => {
+	const app = await start(t);
+	const web = await app.webSession("assistant", primaryPass);
+	const phone = await app.loginDevice("assistant", primaryPass, "Xiaomi 13", "android");
+	const lxyPhone = await app.loginDevice("lxy", secondaryPass, "Pixel 8", "android");
+	const lxyWeb = await app.webSession("lxy", secondaryPass);
+	const put = (
+		target: { request: (path: string, init?: RequestInit) => Promise<Response> },
+		body: object,
+		path = "/api/persona",
+	) =>
+		target.request(path, {
+			method: "PUT",
+			headers: { "content-type": "application/json", origin },
+			body: JSON.stringify(body),
+		});
+
+	type Persona = {
+		userAddress: string;
+		assistantName: string;
+		stylePresets: string[];
+		styleNotes: string;
+		basePersona: string;
+		initialized: boolean;
+		version: number;
+	};
+	const read = async (target: { request: (path: string, init?: RequestInit) => Promise<Response> }, path: string) => {
+		const response = await target.request(path);
+		assert.equal(response.status, 200);
+		return (await response.json()) as Persona;
+	};
+
+	const initial = await read(web, "/api/persona");
+	assert.equal(initial.initialized, false);
+	assert.equal(initial.version, 0);
+	assert.equal(initial.assistantName, "");
+
+	const stream = await phone.request("/api/client/v1/events");
+	assert.equal(stream.status, 200);
+	assert(stream.body);
+	const reader = stream.body.getReader();
+	const ready = await readChunk(reader);
+	const readyData = JSON.parse(extractEventData(ready, "ready")) as { persona: Persona };
+	assert.equal(readyData.persona.initialized, false);
+
+	const savedResponse = await put(web, {
+		userAddress: "阿岚",
+		assistantName: "小助",
+		stylePresets: ["warm", "concise"],
+		styleNotes: "先给结论。",
+		basePersona: "保持简洁。",
+		version: 0,
+	});
+	assert.equal(savedResponse.status, 200);
+	const saved = (await savedResponse.json()) as Persona;
+	assert.equal(saved.initialized, true);
+	assert.equal(saved.version, 1);
+
+	// Both entrances read the same snapshot.
+	assert.deepEqual(await read(phone, "/api/client/v1/persona"), saved);
+
+	const frames = await readUntil(reader, (buffer) => buffer.includes("event: persona"));
+	const event = JSON.parse(extractEventData(frames, "persona")) as Persona;
+	assert.equal(event.version, 1);
+	assert.equal(event.assistantName, "小助");
+	await reader.cancel();
+
+	// The other account is untouched on both paths.
+	const lxyClient = await read(lxyPhone, "/api/client/v1/persona");
+	assert.equal(lxyClient.initialized, false);
+	assert.equal(lxyClient.assistantName, "");
+	assert.equal(lxyClient.version, 0);
+	const lxyBrowser = await read(lxyWeb, "/api/persona");
+	assert.equal(lxyBrowser.initialized, false);
+	assert.equal(lxyBrowser.assistantName, "");
+
+	// Device writes are visible to the web session immediately.
+	const deviceSaved = await put(
+		phone,
+		{
+			userAddress: "阿岚",
+			assistantName: "小助",
+			stylePresets: ["rational"],
+			styleNotes: "",
+			basePersona: "保持简洁。",
+			version: 1,
+		},
+		"/api/client/v1/persona",
+	);
+	assert.equal(deviceSaved.status, 200);
+	const versioned = (await deviceSaved.json()) as Persona;
+	assert.equal(versioned.version, 2);
+	assert.deepEqual(await read(web, "/api/persona"), versioned);
+});
+
 test("client login enforces failure rate limit", async (t) => {
 	const app = await start(t);
 	for (let i = 0; i < 8; i++) {

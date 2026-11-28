@@ -11,6 +11,8 @@ import type { MemoryStore } from "./memory-store.ts";
 import type { ModelPolicyManager } from "./model-policy.ts";
 import { outputTool } from "./output-tool.ts";
 import type { TypstConfig } from "./output-typst.ts";
+import { personaInstruction } from "./persona-prompt.ts";
+import type { PersonaStore } from "./persona-store.ts";
 import { openPiSession } from "./pi-session.ts";
 import { formatLocalDateTime, missedGraceWindowMs } from "./proactive-schedule.ts";
 import type { ProactiveStore, RunTrigger, ScheduledJob } from "./proactive-store.ts";
@@ -46,6 +48,7 @@ export type ProactiveRunnerOptions = {
 	mainThread: () => Promise<MainThread | undefined>;
 	memory: () => MemoryStore | undefined;
 	goals: () => GoalStore | undefined;
+	persona: () => PersonaStore | undefined;
 	models: () => ModelPolicyManager | undefined;
 	search?: SearchClient;
 	enableWorkspaceTools?: boolean;
@@ -328,6 +331,8 @@ export class ProactiveRunner {
 				).tools.filter((tool) => tool.name === "query_goals")
 			: [];
 		const memoryMarkdown = this.#options.memory()?.snapshot().markdown.trim();
+		const persona = this.#options.persona();
+		const personaText = persona ? personaInstruction(persona.snapshot()) : "";
 		const customTools = [
 			...readOnlyGoalTools,
 			...workspace,
@@ -339,6 +344,7 @@ export class ProactiveRunner {
 			"你正在独立后台上下文中执行一项定时任务，完成后结果会直接发送到用户的主会话。",
 			"规则：直接输出清晰、结构化的最终汇报给用户；不要写寒暄或要求用户先回复确认；不要编造未查证的来源或链接。",
 			"权限边界：你可以只读参考长期记忆与目标，但不能修改长期记忆、不能修改目标、不能创建或修改其他定时任务。",
+			...(personaText ? [personaText] : []),
 			...(memoryMarkdown ? [`用户长期记忆（只读参考）：\n${memoryMarkdown}`] : []),
 		].join("\n\n");
 
