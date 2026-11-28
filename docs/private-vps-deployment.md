@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261126-tool-access-widening-01` |
+| 当前发布 | `/opt/personal-assistant/releases/20261128-admin-stale-models-01`（2026-11-28 复核） |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -157,7 +157,7 @@ sudo systemctl start personal-assistant.service
 
 切换前保存当前 `chat.liusolo.top` 站点配置及其启用链接。用 `deploy/chat.liusolo.top.nginx.conf` 替换这一个站点的配置，先 `nginx -t` 再 `systemctl reload nginx`。验证 HTTP 跳 HTTPS，匿名访问页面、历史和 SSE 都返回 `401`，登录后页面和 SSE 正常，模型配置路径返回 `404`。失败就还原站点配置，再测试并重载 Nginx。检查成功后再停止旧聊天后端和相关定时器，不删除数据或证书；记录曾停止的单元，回退时先恢复它们。
 
-当前部署使用 `opencode-go/deepseek-v4.1-flash`，配置在 `/etc/systemd/system/personal-assistant.service.d/20-model.conf`。旧站点配置仍在 `/etc/nginx/sites-available/chat-liusolo`。回退旧入口时，先 `systemctl enable --now chatgate.socket dsh-web.service dsh-web-love.service dsh-watchdog.timer`，再把 `sites-enabled/chat-liusolo` 链接指回旧站点配置，执行 `nginx -t` 和 `systemctl reload nginx`。不要删除两个服务的历史或凭据。
+模型有两层配置：`/etc/systemd/system/personal-assistant.service.d/20-model.conf` 中的 `ASSISTANT_MODEL=opencode-go/deepseek-v4.1-flash` 只是静态回退值；实际生效的是 `/var/lib/assistant-web/admin.db` 经 `/_internal/model-policy` 热下发的账号级 `model-policy.json`（2026-11-28 复核时两账号默认 `baidu/deepseek-v4.1-flash-1017`）。旧站点配置仍在 `/etc/nginx/sites-available/chat-liusolo`。回退旧入口时，先 `systemctl enable --now chatgate.socket dsh-web.service dsh-web-love.service dsh-watchdog.timer`，再把 `sites-enabled/chat-liusolo` 链接指回旧站点配置，执行 `nginx -t` 和 `systemctl reload nginx`。不要删除两个服务的历史或凭据。
 
 安卓用蜂窝网络访问 `https://chat.liusolo.top/`，浏览器登录名为 `assistant`；先在无痕窗口拒绝登录，确认无法读取对话，再登录验证 Mac 关机后的真实流式回复和服务重启后的历史。用这些结果替换第 5 节的 tailnet 连通性检查，其他验收要求不变。
 
