@@ -15,6 +15,7 @@ import type {
 	InsertionItem,
 	OutputFileItem,
 	PendingSubmission,
+	PersonaDraft,
 	ThreadRow,
 	TrackerProposal,
 } from "./types.ts";
@@ -25,6 +26,9 @@ type MessageListProps = {
 	ready: boolean;
 	online: boolean;
 	archived: boolean;
+	assistantName: string;
+	defaultAssistantName: string;
+	personaPresets: { id: string; label: string }[];
 	requests: ChatRequest[];
 	hasMore: boolean;
 	oldestSeq: number | null;
@@ -41,6 +45,7 @@ type MessageListProps = {
 	copiedKey: string | null;
 	threadLinksByRequest: ReadonlyMap<string, ThreadRow>;
 	proposals: Readonly<Record<string, TrackerProposal>>;
+	personaDrafts: PersonaDraft[];
 	onLoadOlder: () => void;
 	onDeleteAttachmentClick: (file: HistoryAttachment, summary: HTMLElement | null) => void;
 	onPreviewOutput: (file: OutputFileItem) => void;
@@ -51,6 +56,7 @@ type MessageListProps = {
 	onSwitchThread: (id: string, title?: string) => void;
 	onConfirmThreadLink: (link: ThreadRow) => Promise<void>;
 	onDecideProposal: (proposal: TrackerProposal, decision: "accept" | "decline") => Promise<void>;
+	onConfirmPersonaDraft: (draft: PersonaDraft) => Promise<void>;
 	onRetryPending: (pending: PendingSubmission) => void;
 };
 
@@ -60,6 +66,9 @@ export function MessageList({
 	ready,
 	online,
 	archived,
+	assistantName,
+	defaultAssistantName,
+	personaPresets,
 	requests,
 	hasMore,
 	oldestSeq,
@@ -76,6 +85,7 @@ export function MessageList({
 	copiedKey,
 	threadLinksByRequest,
 	proposals,
+	personaDrafts,
 	onLoadOlder,
 	onDeleteAttachmentClick,
 	onPreviewOutput,
@@ -86,6 +96,7 @@ export function MessageList({
 	onSwitchThread,
 	onConfirmThreadLink,
 	onDecideProposal,
+	onConfirmPersonaDraft,
 	onRetryPending,
 }: MessageListProps) {
 	const isEmpty = ready && requests.length === 0 && !pending;
@@ -124,6 +135,9 @@ export function MessageList({
 						<TurnItem
 							key={req.requestId}
 							currentId={currentId}
+							assistantName={assistantName}
+							defaultAssistantName={defaultAssistantName}
+							personaPresets={personaPresets}
 							req={req}
 							draftText={draftText}
 							activityLabel={activityLabel}
@@ -137,6 +151,9 @@ export function MessageList({
 							copiedKey={copiedKey}
 							threadLink={threadLinksByRequest.get(req.requestId)}
 							proposal={req.status === "completed" ? proposals[req.requestId] : undefined}
+							personaDraft={personaDrafts.find(
+								(draft) => draft.requestId === req.requestId && draft.threadId === currentId,
+							)}
 							onDeleteAttachmentClick={onDeleteAttachmentClick}
 							onPreviewOutput={onPreviewOutput}
 							onDeleteOutputClick={onDeleteOutputClick}
@@ -146,6 +163,7 @@ export function MessageList({
 							onSwitchThread={onSwitchThread}
 							onConfirmThreadLink={onConfirmThreadLink}
 							onDecideProposal={onDecideProposal}
+							onConfirmPersonaDraft={onConfirmPersonaDraft}
 						/>
 					);
 				})}
@@ -183,6 +201,9 @@ export function MessageList({
 
 type TurnItemProps = {
 	currentId: string;
+	assistantName: string;
+	defaultAssistantName: string;
+	personaPresets: { id: string; label: string }[];
 	req: ChatRequest;
 	draftText: string | null;
 	activityLabel: string | null;
@@ -196,6 +217,7 @@ type TurnItemProps = {
 	copiedKey: string | null;
 	threadLink: ThreadRow | undefined;
 	proposal: TrackerProposal | undefined;
+	personaDraft: PersonaDraft | undefined;
 	onDeleteAttachmentClick: (file: HistoryAttachment, summary: HTMLElement | null) => void;
 	onPreviewOutput: (file: OutputFileItem) => void;
 	onDeleteOutputClick: (file: OutputFileItem, trigger: HTMLElement | null) => void;
@@ -205,10 +227,14 @@ type TurnItemProps = {
 	onSwitchThread: (id: string, title?: string) => void;
 	onConfirmThreadLink: (link: ThreadRow) => Promise<void>;
 	onDecideProposal: (proposal: TrackerProposal, decision: "accept" | "decline") => Promise<void>;
+	onConfirmPersonaDraft: (draft: PersonaDraft) => Promise<void>;
 };
 
 const TurnItem = memo(function TurnItem({
 	currentId,
+	assistantName,
+	defaultAssistantName,
+	personaPresets,
 	req,
 	draftText,
 	activityLabel,
@@ -222,6 +248,7 @@ const TurnItem = memo(function TurnItem({
 	copiedKey,
 	threadLink,
 	proposal,
+	personaDraft,
 	onDeleteAttachmentClick,
 	onPreviewOutput,
 	onDeleteOutputClick,
@@ -231,6 +258,7 @@ const TurnItem = memo(function TurnItem({
 	onSwitchThread,
 	onConfirmThreadLink,
 	onDecideProposal,
+	onConfirmPersonaDraft,
 }: TurnItemProps) {
 	const insertions = req.insertions ?? [];
 	const outputs = req.outputs ?? [];
@@ -270,7 +298,7 @@ const TurnItem = memo(function TurnItem({
 		: null;
 
 	return (
-		<li className="turn" data-proactive={isProactive ? "true" : undefined}>
+		<li className="turn" data-proactive={isProactive ? "true" : undefined} data-display-kind={req.displayKind}>
 			{!isAssistantNotice && (
 				<div className="user">
 					<p className="meta">
@@ -379,7 +407,7 @@ const TurnItem = memo(function TurnItem({
 			<div className="reply" hidden={!hasReplyContent}>
 				<div className="reply-head">
 					<p className="meta">
-						助理
+						{assistantName || "助理"}
 						{proactiveBadge && (
 							<>
 								{" "}
@@ -546,6 +574,15 @@ const TurnItem = memo(function TurnItem({
 
 			{proposal && (
 				<ProposalCard proposal={proposal} onDecide={(decision) => onDecideProposal(proposal, decision)} />
+			)}
+
+			{personaDraft && (
+				<PersonaDraftCard
+					draft={personaDraft}
+					defaultAssistantName={defaultAssistantName}
+					presets={personaPresets}
+					onConfirm={onConfirmPersonaDraft}
+				/>
 			)}
 		</li>
 	);
@@ -718,6 +755,88 @@ function ProposalCard({
 							{label}
 						</button>
 					))}
+					{error && (
+						<output className="notice" style={{ margin: 0 }}>
+							{error}
+						</output>
+					)}
+				</>
+			) : (
+				<output className="badge badge-muted">{resolvedLabel}</output>
+			)}
+		</div>
+	);
+}
+
+function PersonaDraftCard({
+	draft,
+	defaultAssistantName,
+	presets,
+	onConfirm,
+}: {
+	draft: PersonaDraft;
+	defaultAssistantName: string;
+	presets: { id: string; label: string }[];
+	onConfirm: (draft: PersonaDraft) => Promise<void>;
+}) {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const pending = draft.status === "pending";
+	const resolvedLabel =
+		draft.status === "confirmed"
+			? "已保存"
+			: draft.status === "cancelled"
+				? "已取消"
+				: draft.reason === "manual_save"
+					? "已由手动设置覆盖"
+					: "已被新的草案取代";
+	const { fields } = draft;
+	const presetLabels = new Map(presets.map(({ id, label }) => [id, label]));
+	const presetText = fields.stylePresets.map((id) => presetLabels.get(id) ?? id).join("、");
+	const styleText = [presetText, fields.styleNotes].filter(Boolean).join("；");
+	const allEmpty = !fields.userAddress && !fields.assistantName && !styleText && !fields.basePersona;
+	const previews = [
+		{ key: "userAddress", label: "对你的称呼", value: fields.userAddress || "未设置" },
+		{
+			key: "assistantName",
+			label: "助理的称呼",
+			value: fields.assistantName || `${defaultAssistantName}（默认）`,
+		},
+		{ key: "style", label: "回复风格", value: styleText || "沿用默认" },
+		{ key: "basePersona", label: "基础角色设定", value: fields.basePersona || "沿用默认" },
+	];
+
+	return (
+		<div className="persona-draft" data-status={draft.status}>
+			<p className="persona-draft-title">角色设定草案</p>
+			{draft.keepDefault || allEmpty ? (
+				<p className="persona-draft-default">沿用默认 {defaultAssistantName} 设定</p>
+			) : (
+				<dl className="persona-draft-previews">
+					{previews.map(({ key, label, value }) => (
+						<div key={key}>
+							<dt>{label}</dt>
+							<dd>{value}</dd>
+						</div>
+					))}
+				</dl>
+			)}
+			{pending ? (
+				<>
+					<button
+						type="button"
+						className="btn btn-primary persona-draft-confirm"
+						disabled={busy}
+						onClick={() => {
+							setBusy(true);
+							setError("");
+							void onConfirm(draft)
+								.catch((err) => setError(err instanceof Error ? err.message : "确认失败，请重试。"))
+								.finally(() => setBusy(false));
+						}}
+					>
+						{busy ? "正在保存…" : "确认保存"}
+					</button>
 					{error && (
 						<output className="notice" style={{ margin: 0 }}>
 							{error}

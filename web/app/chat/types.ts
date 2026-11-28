@@ -105,6 +105,41 @@ export type ThreadModelSelection = {
 	fallbackApplied: boolean;
 };
 
+export type PersonaFields = {
+	userAddress: string;
+	assistantName: string;
+	stylePresets: string[];
+	styleNotes: string;
+	basePersona: string;
+};
+
+export type PersonaDraftStatus = "pending" | "confirmed" | "superseded" | "cancelled";
+
+/** Why a draft stopped being pending; `null` while pending or after confirmation. */
+export type PersonaDraftReason = "manual_save" | "replaced" | "cancelled" | null;
+
+export type PersonaDraft = {
+	id: string;
+	threadId: string;
+	requestId: string | null;
+	fields: PersonaFields;
+	keepDefault: boolean;
+	status: PersonaDraftStatus;
+	reason: PersonaDraftReason;
+	createdAt: number;
+	resolvedAt: number | null;
+};
+
+export type PersonaSnapshot = PersonaFields & {
+	initialized: boolean;
+	version: number;
+	updatedAt: number | null;
+	presets: { id: string; label: string }[];
+	limits: Record<"userAddress" | "assistantName" | "stylePresets" | "styleNotes" | "basePersona", number>;
+	defaultAssistantName: string;
+	drafts: PersonaDraft[];
+};
+
 export type ThreadSnapshot = {
 	requests: ChatRequest[];
 	hasMore?: boolean;

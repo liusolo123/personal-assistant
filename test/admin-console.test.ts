@@ -1,24 +1,17 @@
 // Exercises the assistant-only admin console, cross-user model policy push, and chat model/thinking selector (ADR 0024).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { AdminModelStore } from "../src/main-thread/admin-model-store.ts";
-import { listenMainThread } from "../src/main-thread/http.ts";
-import { listenSharedWeb } from "../src/main-thread/shared-web.ts";
-import { SharedWebAuthStore } from "../src/main-thread/shared-web-auth-store.ts";
-import { ThreadDirectory } from "../src/main-thread/thread-directory.ts";
 import { Browser, CHROMIUM } from "./browser-support.ts";
-import { markPersonaInitialized } from "./persona-support.ts";
+import { adminPass, json, lxyPass, origin, startSharedApp } from "./shared-app.ts";
 
-const origin = "https://assistant.example.test";
-const adminPass = "assistant-admin-pass-123";
-const lxyPass = "lxy-user-pass-456";
 const pngBytes = Buffer.from(
 	"89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
 	"hex",
@@ -805,126 +798,6 @@ test(
 	},
 );
 
-async function startSharedApp(
-	t: TestContext,
-	options: {
-		loopbackOrigin?: boolean;
-		bootstrapAssistant?: { providerId: string; modelId: string; apiKey: string; baseUrl: string };
-	} = {},
-) {
-	const root = await mkdtemp(join(tmpdir(), "pa-admin-test-"));
-	const authStore = new SharedWebAuthStore(join(root, "auth.db"));
-	const adminStore = new AdminModelStore(join(root, "admin.db"));
-	await authStore.setPassword("assistant", adminPass);
-	await authStore.setPassword("lxy", lxyPass);
-	const backends = new Map<string, string>();
-	const servers: Server[] = [];
-	const directories: ThreadDirectory[] = [];
-	t.after(async () => {
-		for (const server of servers) {
-			await new Promise<void>((done) => {
-				server.close(() => done());
-				server.closeAllConnections();
-			});
-		}
-		for (const directory of directories) await directory.close();
-		adminStore.close();
-		authStore.close();
-		await rm(root, { recursive: true, force: true });
-	});
-
-	for (const username of ["assistant", "lxy"]) {
-		const dataDir = join(root, username);
-		markPersonaInitialized(dataDir);
-		let modelSelection: string | undefined;
-		if (username === "assistant" && options.bootstrapAssistant) {
-			const boot = options.bootstrapAssistant;
-			const piDir = join(dataDir, "pi");
-			await mkdir(piDir, { recursive: true });
-			await writeFile(
-				join(piDir, "auth.json"),
-				JSON.stringify({ [boot.providerId]: { type: "api_key", key: boot.apiKey } }),
-			);
-			await writeFile(
-				join(piDir, "models.json"),
-				JSON.stringify({
-					providers: {
-						[boot.providerId]: {
-							baseUrl: boot.baseUrl,
-							api: "openai-completions",
-							models: [
-								{
-									id: boot.modelId,
-									name: "Boot Chat",
-									input: ["text"],
-									reasoning: false,
-									contextWindow: 64000,
-									maxTokens: 4096,
-									cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-								},
-							],
-						},
-					},
-				}),
-			);
-			modelSelection = `${boot.providerId}/${boot.modelId}`;
-		}
-		const directory = await ThreadDirectory.open({
-			dataDir,
-			enableModelPolicy: true,
-			modelSelection,
-			onFatal: (error) => assert.fail(String(error)),
-		});
-		directories.push(directory);
-		const socketPath = join(root, `${username}.sock`);
-		servers.push(await listenMainThread(directory, socketPath, undefined, { trustProxyAuth: true }));
-		backends.set(username, socketPath);
-	}
-
-	const port = options.loopbackOrigin ? await reserveLoopbackPort() : 0;
-	const effectiveOrigin = options.loopbackOrigin ? `http://127.0.0.1:${port}` : origin;
-	const entrance = await listenSharedWeb(authStore, effectiveOrigin, backends, port, { adminStore });
-	servers.unshift(entrance);
-	const url = `http://127.0.0.1:${(entrance.address() as AddressInfo).port}`;
-	const request = (path: string, init: RequestInit = {}) =>
-		fetch(`${url}${path}`, { redirect: "manual", signal: AbortSignal.timeout(10_000), ...init });
-	const login = (username: string, password: string) =>
-		request("/login", {
-			method: "POST",
-			headers: { origin: effectiveOrigin },
-			body: new URLSearchParams({ username, password }),
-		});
-
-	return {
-		url,
-		request,
-		login,
-		async session(username: string, password: string) {
-			const response = await login(username, password);
-			assert.equal(response.status, 303);
-			const cookie = response.headers.get("set-cookie")?.split(";", 1)[0];
-			assert(cookie);
-			const page = await request("/", { headers: { cookie } });
-			const secret = /name="assistant-session" content="([a-f0-9]{64})"/.exec(await page.text())?.[1];
-			assert(secret);
-			const prefix = `/_session/${secret}`;
-			return {
-				cookie,
-				prefix,
-				request: (path: string, init: RequestInit & { rawPath?: string } = {}) => {
-					const headers = new Headers(init.headers);
-					headers.set("cookie", cookie);
-					if (init.method && init.method !== "GET" && init.method !== "HEAD" && !headers.has("origin")) {
-						headers.set("origin", effectiveOrigin);
-					}
-					const targetPath = init.rawPath ?? `${prefix}${path}`;
-					return request(targetPath, { ...init, headers });
-				},
-			};
-		},
-	};
-}
-
 async function startFakeLlm(t: TestContext) {
 	const requests: Array<{ auth?: string; model?: string; reasoningEffort?: string }> = [];
 	let holdGate: { resolve: () => void } | null = null;
@@ -1012,22 +885,6 @@ async function startFakeLlm(t: TestContext) {
 			holdGate = null;
 		},
 	};
-}
-
-function json(body: object, method: "POST" | "DELETE" = "POST"): RequestInit {
-	return {
-		method,
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-	};
-}
-
-async function reserveLoopbackPort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const { port } = server.address() as AddressInfo;
-	await new Promise<void>((resolve) => server.close(() => resolve()));
-	return port;
 }
 
 async function waitFor<T>(load: () => Promise<T>, ready: (value: T) => boolean): Promise<T> {

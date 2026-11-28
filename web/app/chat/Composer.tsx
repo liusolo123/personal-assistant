@@ -28,6 +28,7 @@ export function thinkingLabel(level: ThinkingLevel): string {
 type ComposerProps = {
 	archived: boolean;
 	showLatest: boolean;
+	assistantName: string;
 	inputText: string;
 	fileDraft: FileDraft | null;
 	draftOpen: boolean;
@@ -57,6 +58,7 @@ type ComposerProps = {
 export function Composer({
 	archived,
 	showLatest,
+	assistantName,
 	inputText,
 	fileDraft,
 	draftOpen,
@@ -188,7 +190,7 @@ export function Composer({
 						ref={textareaRef}
 						id="message"
 						rows={1}
-						placeholder="发消息给助理"
+						placeholder={assistantName ? `发消息给${assistantName}` : "发消息给助理"}
 						maxLength={20_000}
 						value={inputText}
 						onChange={(event) => onInputChange(event.target.value)}

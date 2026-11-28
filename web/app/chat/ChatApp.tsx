@@ -31,12 +31,16 @@ import {
 } from "./ChatDialogs.tsx";
 import { Composer } from "./Composer.tsx";
 import { MessageList } from "./MessageList.tsx";
+import { PersonaPanel, type PersonaSaveResult } from "./PersonaPanel.tsx";
 import type {
 	ChatRequest,
 	FileDraft,
 	HistoryAttachment,
 	NotificationSummary,
 	PendingSubmission,
+	PersonaDraft,
+	PersonaFields,
+	PersonaSnapshot,
 	PublicModelsState,
 	RequestStatus,
 	StagedFileItem,
@@ -51,6 +55,7 @@ export type ChatCommands = {
 	openThreadDialog: (action: "create" | "continue" | "rename", title: string, initial?: string) => void;
 	archiveThread: (threadId?: string) => void;
 	switchThread: (id: string, title?: string) => void;
+	openPersona: () => void;
 };
 
 export type ChatSidebarState = {
@@ -62,6 +67,14 @@ export type ChatSidebarState = {
 	panelNotice: string;
 	connectionState: "connecting" | "online" | "retrying";
 };
+
+const noPersonaPresets: { id: string; label: string }[] = [];
+const noPersonaDrafts: PersonaDraft[] = [];
+
+/** Keep the newest snapshot when an in-flight response lands after a newer event. */
+function latestPersona(current: PersonaSnapshot | null, next: PersonaSnapshot): PersonaSnapshot {
+	return current && current.version > next.version ? current : next;
+}
 
 type ChatAppProps = {
 	active: boolean;
@@ -114,6 +127,8 @@ export function ChatApp({
 	const [modelsState, setModelsState] = useState<PublicModelsState>({ defaultModelKey: null, models: [] });
 	const [modelSelection, setModelSelection] = useState<ThreadModelSelection | undefined>(undefined);
 	const [modelBusy, setModelBusy] = useState(false);
+	const [persona, setPersona] = useState<PersonaSnapshot | null>(null);
+	const [personaOpen, setPersonaOpen] = useState(false);
 
 	// Dialog states
 	const [threadDialog, setThreadDialog] = useState<ThreadDialogState>(null);
@@ -329,6 +344,12 @@ export function ChatApp({
 				if (!cancelled && data) setModelsState(data);
 			})
 			.catch(() => {});
+		void fetch(sessionPath("/api/persona"), { cache: "no-store" })
+			.then((res) => (res.ok ? (res.json() as Promise<PersonaSnapshot>) : undefined))
+			.then((data) => {
+				if (!cancelled && data) setPersona((current) => latestPersona(current, data));
+			})
+			.catch(() => {});
 		const directory = new EventSource(sessionPath("/api/threads/events"));
 		const onDirectory = (event: MessageEvent<string>) => {
 			const rows = JSON.parse(event.data) as ThreadRow[];
@@ -353,11 +374,16 @@ export function ChatApp({
 		const onTasks = () => {
 			onTasksChange?.();
 		};
+		const onPersona = (event: MessageEvent<string>) => {
+			const next = JSON.parse(event.data) as PersonaSnapshot;
+			setPersona((current) => latestPersona(current, next));
+		};
 		directory.addEventListener("directory", onDirectory);
 		directory.addEventListener("goal-proposals", onProposals);
 		directory.addEventListener("models", onModels);
 		directory.addEventListener("notifications", onNotifications);
 		directory.addEventListener("tasks", onTasks);
+		directory.addEventListener("persona", onPersona);
 		return () => {
 			cancelled = true;
 			directory.removeEventListener("directory", onDirectory);
@@ -365,6 +391,7 @@ export function ChatApp({
 			directory.removeEventListener("models", onModels);
 			directory.removeEventListener("notifications", onNotifications);
 			directory.removeEventListener("tasks", onTasks);
+			directory.removeEventListener("persona", onPersona);
 			directory.close();
 		};
 	}, [loadTrackerProposals, onNotificationsChange, onTasksChange]);
@@ -1276,13 +1303,68 @@ export function ChatApp({
 		[changeThread, loadTrackerProposals],
 	);
 
+	const savePersona = useCallback(async (fields: PersonaFields, version: number): Promise<PersonaSaveResult> => {
+		try {
+			const response = await fetch(sessionPath("/api/persona"), {
+				method: "PUT",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ...fields, version }),
+				signal: AbortSignal.timeout(12_000),
+			});
+			const data = (await response.json().catch(() => ({}))) as {
+				error?: string;
+				fields?: Record<string, string>;
+				latest?: PersonaSnapshot;
+			};
+			if (response.ok) {
+				setPersona((current) => latestPersona(current, data as PersonaSnapshot));
+				return { ok: true, snapshot: data as PersonaSnapshot };
+			}
+			if (data.latest) setPersona((current) => latestPersona(current, data.latest as PersonaSnapshot));
+			return {
+				ok: false,
+				error: data.error ?? "保存失败，请重试。",
+				...(data.fields ? { fields: data.fields } : {}),
+			};
+		} catch {
+			return { ok: false, error: "未收到保存回执，请检查连接后重试。" };
+		}
+	}, []);
+
+	const confirmPersonaDraft = useCallback(async (draft: PersonaDraft) => {
+		let response: Response;
+		try {
+			response = await fetch(sessionPath(`/api/persona/drafts/${draft.id}/confirm`), {
+				method: "POST",
+				signal: AbortSignal.timeout(12_000),
+			});
+		} catch {
+			throw new Error("未收到确认回执，请检查连接后重试。");
+		}
+		const data = (await response.json().catch(() => ({}))) as {
+			error?: string;
+			latest?: PersonaSnapshot;
+		};
+		if (response.ok) {
+			setPersona((current) => latestPersona(current, data as PersonaSnapshot));
+			return;
+		}
+		if (data.latest) setPersona((current) => latestPersona(current, data.latest as PersonaSnapshot));
+		throw new Error(data.error ?? "确认失败，请重试。");
+	}, []);
+
 	const continueDisabled = !ready || Boolean(pending) || archived || Boolean(fileDraft?.sending);
 
 	commandsRef.current = {
 		openThreadDialog,
 		archiveThread: (threadId) => void handleManageThread("archive", threadId),
 		switchThread,
+		openPersona: () => setPersonaOpen(true),
 	};
+
+	useEffect(() => {
+		if (!active) setPersonaOpen(false);
+	}, [active]);
 
 	useEffect(() => {
 		onStateChange({
@@ -1312,6 +1394,9 @@ export function ChatApp({
 						ready={ready}
 						online={connectionState === "online"}
 						archived={archived}
+						assistantName={persona?.assistantName ?? ""}
+						defaultAssistantName={persona?.defaultAssistantName ?? "Clio"}
+						personaPresets={persona?.presets ?? noPersonaPresets}
 						requests={requests}
 						hasMore={hasMore}
 						oldestSeq={oldestSeq}
@@ -1328,6 +1413,7 @@ export function ChatApp({
 						copiedKey={copiedKey}
 						threadLinksByRequest={threadLinksByRequest}
 						proposals={proposals}
+						personaDrafts={persona?.drafts ?? noPersonaDrafts}
 						onLoadOlder={() => void handleLoadOlder()}
 						onDeleteAttachmentClick={handleDeleteAttachmentClick}
 						onPreviewOutput={(file) => setOutputPreview({ threadId: currentIdRef.current, file })}
@@ -1341,6 +1427,7 @@ export function ChatApp({
 						onSwitchThread={switchThread}
 						onConfirmThreadLink={handleConfirmThreadLink}
 						onDecideProposal={handleDecideProposal}
+						onConfirmPersonaDraft={confirmPersonaDraft}
 						onRetryPending={(attempt) => void submitPending(attempt)}
 					/>
 				</main>
@@ -1348,6 +1435,7 @@ export function ChatApp({
 				<Composer
 					archived={archived}
 					showLatest={showLatest}
+					assistantName={persona?.assistantName ?? ""}
 					inputText={inputText}
 					fileDraft={fileDraft}
 					draftOpen={draftOpen}
@@ -1424,6 +1512,13 @@ export function ChatApp({
 					if (!resendingId) setResendTarget(null);
 				}}
 				onConfirmResend={(requestId, includeAttachments) => void executeResend(requestId, includeAttachments)}
+			/>
+
+			<PersonaPanel
+				open={personaOpen}
+				snapshot={persona}
+				onClose={() => setPersonaOpen(false)}
+				onSave={savePersona}
 			/>
 		</>
 	);

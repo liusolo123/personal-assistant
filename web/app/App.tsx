@@ -369,22 +369,47 @@ export function App() {
 						</div>
 					</div>
 					{view === "chat" && (
-						<output
-							id="connection"
-							className="float-btn float-btn-circle float-connection"
-							data-state={chatState.connectionState}
-							aria-label={`连接状态：${connectionLabel}`}
-							data-tooltip={connectionLabel}
-							data-tooltip-align="right"
-						>
-							<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-								<path d="M5 12.55a11 11 0 0 1 14.08 0" />
-								<path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
-								<circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none" />
-							</svg>
-							<span className="float-badge-dot" aria-hidden="true" />
-							<span className="sr-only">{connectionLabel}</span>
-						</output>
+						<div className="floating-right">
+							<button
+								id="persona-btn"
+								className="float-btn float-btn-circle"
+								type="button"
+								aria-label="角色设定"
+								data-tooltip="角色设定"
+								data-tooltip-align="right"
+								onClick={() => commandsRef.current?.openPersona()}
+							>
+								<svg
+									aria-hidden="true"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="1.7"
+									strokeLinecap="round"
+									strokeLinejoin="round"
+								>
+									<circle cx="12" cy="8" r="3.2" />
+									<path d="M5.5 19.5c0-3 2.9-5 6.5-5s6.5 2 6.5 5" />
+									<path d="M18.5 5.5v3m-1.5-1.5h3" />
+								</svg>
+							</button>
+							<output
+								id="connection"
+								className="float-btn float-btn-circle float-connection"
+								data-state={chatState.connectionState}
+								aria-label={`连接状态：${connectionLabel}`}
+								data-tooltip={connectionLabel}
+								data-tooltip-align="right"
+							>
+								<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+									<path d="M5 12.55a11 11 0 0 1 14.08 0" />
+									<path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+									<circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none" />
+								</svg>
+								<span className="float-badge-dot" aria-hidden="true" />
+								<span className="sr-only">{connectionLabel}</span>
+							</output>
+						</div>
 					)}
 				</div>
 
