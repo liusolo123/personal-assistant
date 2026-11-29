@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261129-persona-01`（2026-11-29 复核） |
+| 当前发布 | `/opt/personal-assistant/releases/20261129-android-panel-01`（2026-11-29 复核） |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -604,3 +604,13 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 切换前与停服后均确认 `assistant` 与 `lxy` 队列全部空闲（无 `queued`/`running` 请求）；停服一致备份位于 `/var/backups/personal-assistant/persona-20261129T060947Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
 - 发布包经 `npm ci --omit=dev --ignore-scripts` 安装，`current` 原子切换后依次启动两个账号服务与入口服务。上线后 3 个服务均为 `active` 且按各自非 root 账号运行，近 3 分钟无 warning 及以上日志，VPS 可用内存约 563 MiB、未使用 Swap。本机 `primary /api/persona` 与 `lxy /api/persona` 均返回 `initialized:false`、`version:0` 的空快照（一次性引导留待用户首次打开聊天时触发，验收未主动写入）；Web 产物 `index-oMqPSdCf.js` 已包含角色设定面板。公网 `/`、`/goals`、`/tasks`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/persona`、`/api/models`、`/api/client/v1/session` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261128-admin-stale-models-01` 后重启，不覆盖用户数据目录；本版无数据迁移，旧版不读取 `persona.json`。
+
+## 50. Android 助理面板与原始记忆文档编辑上线
+
+- 2026-11-29（北京时间）发布 `/opt/personal-assistant/releases/20261129-android-panel-01`，上一版 `/opt/personal-assistant/releases/20261129-persona-01` 保留。本版没有服务端代码变化：发布包内 `src/main-thread` 与 `web/main-chat/dist` 和上一版逐字节一致（发布前后 `http.ts`、`main-thread.ts`、`dist/index.html` 的 `sha256` 相同），重新发布只为把仅涉及 Android 客户端的能力固定到同一生产基线。未修改依赖、数据库结构、systemd、Nginx、登录、模型策略或语音配置。
+- Android 客户端 `1.0.0+11` 将聊天页右上角角色按钮改为「助理面板」入口（`/panel/:threadId`，全屏右侧滑入），面板含模型 / 任务 / 角色与记忆三个等宽页签，并记住本账号上次打开的页签：模型页对当前会话即时切换模型与思考强度、归档会话禁用并说明原因；任务页按运行中 → 已启用 → 已暂停 → 已完成只读排序，默认 5 条可内联展开，失败任务按需读取执行记录首行原因；角色与记忆页进入现有 `/persona`，并新增 `/memory-doc` 原始 `MEMORY.md` 编辑器（保存、409「采用最新版 / 保留草稿按最新版基准保存」双选、422 内联错误、未保存离开拦截）。旧模型底部弹窗与角色浮动按钮已移除。
+- 本地 `flutter analyze` 无问题，`flutter test` 32 项全部通过。新增 [assistant_panel_test.dart](../clients/android/test/assistant_panel_test.dart) 覆盖模型切换、任务排序/折叠/失败原因、记忆保存、422、409 双选与返回拦截；[persona_test.dart](../clients/android/test/persona_test.dart) 增加角色页未保存拦截与面板入口用例。
+- 切换前与停服后均确认 `assistant`（主会话 + 9 个旁聊）与 `lxy`（主会话 + 2 个旁聊）全部队列空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/android-panel-20261129T115103Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 发布包经 `npm ci --omit=dev --ignore-scripts` 安装，`current` 原子切换后依次启动两个账号服务与入口服务。上线后 3 个服务均为 `active` 且按各自非 root 账号运行，近 3 分钟无 warning 及以上日志，VPS 可用内存约 590 MiB、未使用 Swap。本机 `primary` 与 `lxy` 的 `/api/main`、`/api/memory`、`/api/tasks`、`/api/models`、`/api/persona` 均返回 `200`，`/api/tasks/nonexistent/runs` 返回 `404`（路由存在），`public /login` 返回 `200`，`public /api/client/v1/session` 返回 `401`；公网 `/`、`/goals`、`/tasks`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/memory`、`/api/tasks`、`/api/models`、`/api/persona`、`/api/client/v1/session` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- Release APK `1.0.0+11`（`versionCode 11`）已生成于 `clients/android/build/app/outputs/flutter-apk/app-release.apk`（61.6 MB，`sha256 a1f68055…b7180d46e`），签名证书为 `CN=Personal Assistant`（SHA-256 `432047cc…02b2d6d9`）。打包后经数据线覆盖安装到小米 13（`2211133C`，`versionCode 10 → 11`），安装后冷启动正常且无崩溃日志。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261129-persona-01` 后重启，不覆盖用户数据目录；服务端代码与上一版一致，回退只影响发布记录。客户端回退需重新安装 `1.0.0+10` 或更早 APK。
