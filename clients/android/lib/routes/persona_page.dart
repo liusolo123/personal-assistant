@@ -9,6 +9,7 @@ import '../common/app_theme.dart';
 import '../models/persona_models.dart';
 import '../states/directory_state.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/discard_changes_dialog.dart';
 import '../widgets/floating_glass_surface.dart';
 
 /// Full-screen editor for the account's single assistant persona.
@@ -271,6 +272,22 @@ class _PersonaPageState extends State<PersonaPage> {
     );
   }
 
+  Future<void> _requestClose() async {
+    if (_dirty) {
+      final discard = await confirmDiscardChanges(
+        context,
+        message: '你对角色设定的改动还没有保存，返回后将丢失。',
+      );
+      if (!discard || !mounted) return;
+    }
+    if (!mounted) return;
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/chat/main');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = AppTheme.paletteOf(context);
@@ -279,7 +296,7 @@ class _PersonaPageState extends State<PersonaPage> {
     final safeTop = MediaQuery.paddingOf(context).top;
     final bgColor = Theme.of(context).scaffoldBackgroundColor;
 
-    return Scaffold(
+    final scaffold = Scaffold(
       body: Stack(
         children: [
           ListView(
@@ -557,13 +574,7 @@ class _PersonaPageState extends State<PersonaPage> {
                     height: 48,
                     tooltip: '关闭',
                     buttonKey: const Key('persona_close_button'),
-                    onTap: () {
-                      if (context.canPop()) {
-                        context.pop();
-                      } else {
-                        context.go('/chat/main');
-                      }
-                    },
+                    onTap: _requestClose,
                     child: Icon(
                       Icons.close_rounded,
                       size: 22,
@@ -576,6 +587,14 @@ class _PersonaPageState extends State<PersonaPage> {
           ),
         ],
       ),
+    );
+
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_requestClose());
+      },
+      child: scaffold,
     );
   }
 

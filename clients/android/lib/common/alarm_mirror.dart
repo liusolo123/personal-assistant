@@ -1,36 +1,10 @@
 import 'dart:convert';
 
+import '../models/task_models.dart';
 import 'api_client.dart';
 import 'native_bridge.dart';
 
-class ScheduledTaskSummary {
-  const ScheduledTaskSummary({
-    required this.id,
-    required this.title,
-    required this.mode,
-    required this.status,
-    this.reminderText,
-    this.nextRunAt,
-  });
-
-  final String id;
-  final String title;
-  final String mode; // 'direct_reminder' | 'agent_run'
-  final String status; // 'active' | 'paused' | 'completed'
-  final String? reminderText;
-  final int? nextRunAt;
-
-  factory ScheduledTaskSummary.fromJson(Map<String, dynamic> json) {
-    return ScheduledTaskSummary(
-      id: json['id'] as String? ?? '',
-      title: json['title'] as String? ?? '定时提醒',
-      mode: json['mode'] as String? ?? 'agent_run',
-      status: json['status'] as String? ?? 'active',
-      reminderText: json['reminderText'] as String?,
-      nextRunAt: (json['nextRunAt'] as num?)?.toInt(),
-    );
-  }
-}
+export '../models/task_models.dart';
 
 class AlarmMirror {
   const AlarmMirror({
@@ -52,8 +26,8 @@ class AlarmMirror {
       if (nextRunAt == null || nextRunAt <= nowMs + 1000) continue;
       final body = task.mode == 'direct_reminder'
           ? (task.reminderText?.trim().isNotEmpty == true
-              ? task.reminderText!.trim()
-              : task.title)
+                ? task.reminderText!.trim()
+                : task.title)
           : '定时任务「${task.title}」已到执行时间，稍后可在主会话查看汇报。';
       result.add({
         'jobId': task.id,
@@ -83,9 +57,9 @@ class AlarmMirror {
   }
 
   Future<int> syncNow() async {
-    final tasks = await api.listTasks();
+    final snapshot = await api.listTasks();
     final payloads = buildAlarmPayloads(
-      tasks,
+      snapshot.jobs,
       nowMs: DateTime.now().millisecondsSinceEpoch,
     );
     await nativeBridge.syncAlarms(jsonEncode(payloads));

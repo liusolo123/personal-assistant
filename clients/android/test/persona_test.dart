@@ -351,6 +351,15 @@ Future<_Harness> _pumpApp(
   );
 }
 
+Future<void> _openPersonaFromPanel(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('open_assistant_panel_button')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const Key('panel_tab_persona')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const Key('panel_persona_card')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -382,9 +391,19 @@ void main() {
       expect(find.textContaining('定时任务'), findsNothing);
       expect(find.text('助理'), findsWidgets);
 
-      // The floating chat entry opens the full-screen panel.
-      expect(find.byKey(const Key('open_persona_button')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('open_persona_button')));
+      // The floating chat entry opens the full-screen assistant panel.
+      expect(
+        find.byKey(const Key('open_assistant_panel_button')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('open_assistant_panel_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('panel_tab_model')), findsOneWidget);
+      expect(find.byKey(const Key('panel_tab_tasks')), findsOneWidget);
+      expect(find.byKey(const Key('panel_tab_persona')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('panel_tab_persona')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('panel_persona_card')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('persona_save_button')), findsOneWidget);
 
@@ -427,6 +446,10 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
 
+      // Persona was pushed from the panel; close the panel before asserting chat.
+      await tester.tap(find.byKey(const Key('assistant_panel_close_button')));
+      await tester.pumpAndSettle();
+
       final input = tester.widget<TextField>(
         find.byKey(const Key('chat_input_field')),
       );
@@ -445,6 +468,34 @@ void main() {
       expect(find.text('小助'), findsOneWidget);
     });
 
+    testWidgets('guards unsaved persona edits on close', (tester) async {
+      await _pumpApp(
+        tester,
+        persona: _persona(initialized: true, version: 1).toJson(),
+        messages: const [],
+      );
+      await _openPersonaFromPanel(tester);
+
+      await tester.enterText(
+        find.byKey(const Key('persona_assistant_name_field')),
+        '小助',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('persona_close_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('discard_changes_dialog')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('discard_changes_keep_editing')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('persona_save_button')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('persona_close_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('discard_changes_confirm')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('panel_persona_card')), findsOneWidget);
+    });
+
     testWidgets('restores defaults without unlocking a manually initialized persona',
         (tester) async {
       final harness = await _pumpApp(
@@ -461,8 +512,7 @@ void main() {
         messages: const [],
       );
 
-      await tester.tap(find.byKey(const Key('open_persona_button')));
-      await tester.pumpAndSettle();
+      await _openPersonaFromPanel(tester);
       await tester.tap(find.byKey(const Key('persona_reset_button')));
       await tester.pumpAndSettle();
       expect(find.text('已清空全部字段，点击「保存」后生效。'), findsOneWidget);
@@ -492,8 +542,7 @@ void main() {
         },
       );
 
-      await tester.tap(find.byKey(const Key('open_persona_button')));
-      await tester.pumpAndSettle();
+      await _openPersonaFromPanel(tester);
       await tester.enterText(
         find.byKey(const Key('persona_assistant_name_field')),
         '小助',

@@ -38,6 +38,7 @@ class DirectoryState extends ChangeNotifier {
   NotificationSummary _notifications = const NotificationSummary();
   VoiceStatus _voiceStatus = const VoiceStatus();
   PersonaSnapshot? _persona;
+  int _panelTabIndex = 0;
 
   SseConnectionState get connectionState => _connectionState;
   List<ThreadRow> get threads => _threads;
@@ -45,6 +46,16 @@ class DirectoryState extends ChangeNotifier {
   NotificationSummary get notifications => _notifications;
   VoiceStatus get voiceStatus => _voiceStatus;
   PersonaSnapshot? get persona => _persona;
+
+  /// The last assistant-panel tab opened in this account session.
+  int get panelTabIndex => _panelTabIndex;
+
+  void setPanelTabIndex(int index) {
+    final next = index < 0 ? 0 : (index > 2 ? 2 : index);
+    if (next == _panelTabIndex) return;
+    _panelTabIndex = next;
+    notifyListeners();
+  }
 
   /// The label shown for the assistant in UI copy: the custom name, or the
   /// generic「助理」 when the account has not set one.
@@ -90,6 +101,7 @@ class DirectoryState extends ChangeNotifier {
 
     final previousKey = _activeAccountKey;
     _activeAccountKey = nextKey;
+    _panelTabIndex = 0;
     unawaited(_closeSse());
 
     if (nextKey == null) {

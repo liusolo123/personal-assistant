@@ -26,7 +26,7 @@ class ChatComposer extends StatelessWidget {
     required this.onSend,
     required this.onStop,
     required this.onRestoreThread,
-    required this.onSelectModel,
+    required this.onOpenModelPanel,
     required this.onPickGallery,
     required this.onTakePhoto,
     required this.onPickDocuments,
@@ -53,8 +53,7 @@ class ChatComposer extends StatelessWidget {
   final VoidCallback onSend;
   final VoidCallback onStop;
   final VoidCallback onRestoreThread;
-  final Future<void> Function(String modelKey, String? thinkingLevel)
-      onSelectModel;
+  final VoidCallback onOpenModelPanel;
   final VoidCallback onPickGallery;
   final VoidCallback onTakePhoto;
   final VoidCallback onPickDocuments;
@@ -176,138 +175,6 @@ class ChatComposer extends StatelessWidget {
               ],
             ),
           ),
-        );
-      },
-    );
-  }
-
-  void _openModelSheet(BuildContext context) {
-    if (modelsState.models.isEmpty) return;
-    final currentModel = _effectiveModel;
-    var chosenKey = currentModel?.modelKey ?? modelsState.models.first.modelKey;
-    var chosenLevel = selection?.effectiveThinkingLevel ??
-        currentModel?.defaultThinkingLevel ??
-        'off';
-
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) {
-        return StatefulBuilder(
-          builder: (context, setSheetState) {
-            final p = AppTheme.paletteOf(context);
-            final selectedOption =
-                modelsState.findModel(chosenKey) ?? modelsState.models.first;
-            final levels = selectedOption.supportedThinkingLevels;
-            if (!levels.contains(chosenLevel)) {
-              chosenLevel = selectedOption.defaultThinkingLevel;
-            }
-
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      '当前会话模型与思考强度',
-                      style: TextStyle(
-                        color: p.ink,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 240),
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: modelsState.models.length,
-                        itemBuilder: (context, index) {
-                          final model = modelsState.models[index];
-                          final isSelected = model.modelKey == chosenKey;
-                          return ListTile(
-                            dense: true,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            selected: isSelected,
-                            selectedTileColor: p.tint,
-                            title: Text(
-                              model.displayName,
-                              style: TextStyle(
-                                color: isSelected ? p.focus : p.ink,
-                                fontWeight: isSelected
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                            subtitle: Text(
-                              [
-                                if (model.isDefault) '默认',
-                                model.supportsImages ? '支持图片' : '仅文字',
-                                if (model.reasoning) '支持思考',
-                              ].join(' · '),
-                              style: TextStyle(color: p.muted, fontSize: 12),
-                            ),
-                            trailing: isSelected
-                                ? Icon(Icons.check, color: p.focus, size: 18)
-                                : null,
-                            onTap: () {
-                              setSheetState(() {
-                                chosenKey = model.modelKey;
-                                chosenLevel = model.defaultThinkingLevel;
-                              });
-                            },
-                          );
-                        },
-                      ),
-                    ),
-                    if (levels.length > 1) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        '思考强度',
-                        style: TextStyle(
-                          color: p.muted,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final level in levels)
-                            ChoiceChip(
-                              label: Text(thinkingLevelLabel(level)),
-                              selected: chosenLevel == level,
-                              onSelected: (_) {
-                                setSheetState(() {
-                                  chosenLevel = level;
-                                });
-                              },
-                            ),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 16),
-                    FilledButton(
-                      onPressed: () async {
-                        Navigator.of(sheetContext).pop();
-                        await onSelectModel(
-                          chosenKey,
-                          levels.length > 1 ? chosenLevel : null,
-                        );
-                      },
-                      child: const Text('应用到当前会话'),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
         );
       },
     );
@@ -462,7 +329,7 @@ class ChatComposer extends StatelessWidget {
                     InkWell(
                       key: const Key('model_selector_chip'),
                       borderRadius: BorderRadius.circular(999),
-                      onTap: () => _openModelSheet(context),
+                      onTap: onOpenModelPanel,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,

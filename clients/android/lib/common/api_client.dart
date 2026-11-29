@@ -5,10 +5,11 @@ import 'package:dio/dio.dart';
 import '../models/auth_session.dart';
 import '../models/chat_models.dart';
 import '../models/device_info.dart';
+import '../models/memory_models.dart';
 import '../models/persona_models.dart';
+import '../models/task_models.dart';
 import '../models/thread_models.dart';
 import '../models/voice_models.dart';
-import 'alarm_mirror.dart';
 import 'app_config.dart';
 
 class ApiException implements Exception {
@@ -19,6 +20,7 @@ class ApiException implements Exception {
     this.code,
     this.hasText,
     this.fieldErrors,
+    this.payload,
   });
 
   final String message;
@@ -29,6 +31,9 @@ class ApiException implements Exception {
 
   /// Field-level validation messages returned by the server, keyed by field name.
   final Map<String, String>? fieldErrors;
+
+  /// The decoded JSON body, when the endpoint returned an object.
+  final Map<String, dynamic>? payload;
 
   @override
   String toString() => message;
@@ -398,16 +403,69 @@ class ApiClient {
     }
   }
 
-  Future<List<ScheduledTaskSummary>> listTasks() async {
+  Future<ScheduledTasksSnapshot> listTasks() async {
     try {
       final response =
           await _dio.get<Map<String, dynamic>>('/api/client/v1/tasks');
-      final rawJobs = response.data?['jobs'];
-      if (rawJobs is! List) return const [];
-      return rawJobs
+      final data = response.data;
+      if (data == null) {
+        return const ScheduledTasksSnapshot(
+          timeZone: '',
+          activeLimit: 0,
+          jobs: [],
+        );
+      }
+      return ScheduledTasksSnapshot.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<List<TaskRunSummary>> listTaskRuns(String jobId) async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/api/client/v1/tasks/${Uri.encodeComponent(jobId)}/runs',
+      );
+      final rawRuns = response.data?['runs'];
+      if (rawRuns is! List) return const [];
+      return rawRuns
           .whereType<Map<String, dynamic>>()
-          .map(ScheduledTaskSummary.fromJson)
+          .map(TaskRunSummary.fromJson)
           .toList(growable: false);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<MemorySnapshot> getMemory() async {
+    try {
+      final response =
+          await _dio.get<Map<String, dynamic>>('/api/client/v1/memory');
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的长期记忆。');
+      }
+      return MemorySnapshot.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<MemorySnapshot> saveMemory({
+    required String version,
+    required String markdown,
+  }) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/client/v1/memory',
+        data: {'version': version, 'markdown': markdown},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的长期记忆。');
+      }
+      return MemorySnapshot.fromJson(data);
     } on DioException catch (e) {
       throw _mapDioException(e);
     }
@@ -639,6 +697,7 @@ class ApiClient {
     String? errorCode;
     bool? hasText;
     Map<String, String>? fieldErrors;
+    Map<String, dynamic>? payload;
     if (data is Map) {
       if (data['error'] is String) {
         serverMessage = (data['error'] as String).trim();
@@ -659,6 +718,13 @@ class ApiClient {
         }
         if (mapped.isNotEmpty) fieldErrors = mapped;
       }
+      final mappedPayload = <String, dynamic>{};
+      for (final entry in data.entries) {
+        if (entry.key is String) {
+          mappedPayload[entry.key as String] = entry.value;
+        }
+      }
+      payload = mappedPayload;
     }
     int? retryAfter;
     final rawRetryAfter = e.response?.headers.value('retry-after');
@@ -675,6 +741,7 @@ class ApiClient {
         message: '$base$suffix',
         statusCode: status,
         retryAfterSeconds: retryAfter,
+        payload: payload,
       );
     }
 
@@ -685,6 +752,7 @@ class ApiClient {
         code: errorCode,
         hasText: hasText,
         fieldErrors: fieldErrors,
+        payload: payload,
       );
     }
 
@@ -714,6 +782,7 @@ class ApiClient {
         return ApiException(
           message: status != null ? '请求失败（HTTP $status）。' : '网络请求异常，请稍后重试。',
           statusCode: status,
+          payload: payload,
         );
     }
   }

@@ -420,9 +420,15 @@ class _ChatPageState extends State<ChatPage>
     unawaited(directoryState.markThreadRead(widget.threadId));
   }
 
-  void _handleOpenPersona() {
+  void _handleOpenPanel() {
     FocusScope.of(context).unfocus();
-    context.push('/persona');
+    context.push('/panel/${widget.threadId}');
+  }
+
+  void _handleOpenModelPanel() {
+    FocusScope.of(context).unfocus();
+    context.read<DirectoryState>().setPanelTabIndex(0);
+    context.push('/panel/${widget.threadId}');
   }
 
   Future<void> _confirmPersonaDraft(PersonaDraft draft) async {
@@ -835,11 +841,11 @@ class _ChatPageState extends State<ChatPage>
                     borderRadius: BorderRadius.circular(24),
                     width: 48,
                     height: 48,
-                    tooltip: '角色设定',
-                    buttonKey: const Key('open_persona_button'),
-                    onTap: _handleOpenPersona,
+                    tooltip: '助理面板',
+                    buttonKey: const Key('open_assistant_panel_button'),
+                    onTap: _handleOpenPanel,
                     child: Icon(
-                      Icons.badge_outlined,
+                      Icons.menu_rounded,
                       size: 22,
                       color: palette.ink,
                     ),
@@ -916,11 +922,7 @@ class _ChatPageState extends State<ChatPage>
             onSend: _handleSend,
             onStop: chat.stopActiveReply,
             onRestoreThread: _handleRestoreThread,
-            onSelectModel: (modelKey, thinkingLevel) =>
-                chat.updateModelSelection(
-                  modelKey: modelKey,
-                  thinkingLevel: thinkingLevel,
-                ),
+            onOpenModelPanel: _handleOpenModelPanel,
             onPickGallery: _handlePickGallery,
             onTakePhoto: _handleTakePhoto,
             onPickDocuments: _handlePickDocuments,

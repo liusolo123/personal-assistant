@@ -1,14 +1,34 @@
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../routes/assistant_panel_page.dart';
 import '../routes/chat_page.dart';
 import '../routes/image_preview_page.dart';
 import '../routes/login_page.dart';
+import '../routes/memory_doc_page.dart';
 import '../routes/persona_page.dart';
 import '../routes/settings_page.dart';
 import '../routes/voice_call_page.dart';
 import '../states/auth_state.dart';
 import 'app_config.dart';
+
+Page<void> _slidePage(GoRouterState state, Widget child) {
+  return CustomTransitionPage<void>(
+    key: state.pageKey,
+    transitionDuration: const Duration(milliseconds: 260),
+    reverseTransitionDuration: const Duration(milliseconds: 220),
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      final position = animation.drive(
+        Tween<Offset>(
+          begin: const Offset(1, 0),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)),
+      );
+      return SlideTransition(position: position, child: child);
+    },
+    child: child,
+  );
+}
 
 GoRouter createRouter(AuthState authState) {
   return GoRouter(
@@ -53,23 +73,23 @@ GoRouter createRouter(AuthState authState) {
         builder: (context, state) => const SettingsPage(),
       ),
       GoRoute(
+        path: '/panel/:threadId',
+        pageBuilder: (context, state) {
+          final threadId =
+              state.pathParameters['threadId'] ?? AppConfig.mainThreadId;
+          return _slidePage(state, AssistantPanelPage(threadId: threadId));
+        },
+      ),
+      GoRoute(
         path: '/persona',
         pageBuilder: (context, state) {
-          return CustomTransitionPage<void>(
-            key: state.pageKey,
-            transitionDuration: const Duration(milliseconds: 260),
-            reverseTransitionDuration: const Duration(milliseconds: 220),
-            transitionsBuilder: (context, animation, secondaryAnimation, child) {
-              final position = animation.drive(
-                Tween<Offset>(
-                  begin: const Offset(1, 0),
-                  end: Offset.zero,
-                ).chain(CurveTween(curve: Curves.easeOutCubic)),
-              );
-              return SlideTransition(position: position, child: child);
-            },
-            child: const PersonaPage(),
-          );
+          return _slidePage(state, const PersonaPage());
+        },
+      ),
+      GoRoute(
+        path: '/memory-doc',
+        pageBuilder: (context, state) {
+          return _slidePage(state, const MemoryDocPage());
         },
       ),
       GoRoute(
