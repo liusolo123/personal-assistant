@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261128-admin-stale-models-01`（2026-11-28 复核） |
+| 当前发布 | `/opt/personal-assistant/releases/20261129-persona-01`（2026-11-29 复核） |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -593,3 +593,14 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 停服一致备份位于 `/var/backups/personal-assistant/admin-stale-models-20261127T190446Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
 - 上线后 `assistant-web.service`、`personal-assistant.service` 与 `personal-assistant-lxy.service` 均为 `active`，无错误日志，VPS 可用内存约 544 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main`、`public /login` 均返回 `200`，`public /api/client/v1/session` 返回 `401`；首页引用新版 `index-BAmE4ZAT.js` 与 `index-DdJ7mihU.css`；公网 `/`、`/goals`、`/tasks`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/models`、`/api/client/v1/session` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261128-realtime-voice-02` 后重启，不覆盖用户数据目录；本版无数据迁移或配置变更。
+
+## 49. 角色设定与一次性引导上线
+
+- 2026-11-29（北京时间）发布 `/opt/personal-assistant/releases/20261129-persona-01`，上一版 `/opt/personal-assistant/releases/20261128-admin-stale-models-01` 保留。依据 `.scratch/assistant-persona/spec.md` 与 [词汇表](GLOSSARY.md) 中的角色设定定义，上线按账号保存的角色设定：
+  - **服务端**：新增 [persona-store.ts](../src/main-thread/persona-store.ts)、[persona-context.ts](../src/main-thread/persona-context.ts)、[persona-prompt.ts](../src/main-thread/persona-prompt.ts) 与 [persona-tool.ts](../src/main-thread/persona-tool.ts)；[http.ts](../src/main-thread/http.ts) 提供 `GET/PUT /api/persona` 与草案 `confirm`/`cancel` 路由；[sse.ts](../src/main-thread/sse.ts) 的 `ready` 快照新增 `persona` 并推送 `persona` 事件；[main-thread.ts](../src/main-thread/main-thread.ts)、[request-store.ts](../src/main-thread/request-store.ts) 与 [transcript.ts](../src/main-thread/transcript.ts) 支持首次进入主会话时写入一条仅供展示、不进入模型上下文的引导消息（`display_kind = persona_onboarding`）。
+  - **Web 与 Android**：[PersonaPanel](../web/app/chat/PersonaPanel.tsx) 及草案卡片接入 `/persona` 路由与聊天页入口；Android 客户端 `1.0.0+10` 同步右侧滑入面板、消息头与输入框称呼、语音字幕标签。
+  - 未修改依赖、数据库表结构、systemd、Nginx、登录或模型配置；角色数据按账号惰性写入各自数据目录的 `persona.json`，随同批数据目录备份。
+- 本地 `npm run format`、`npm run build:web` 与 `npm run check`（166 个文件零警告）通过；[persona.test.ts](../test/persona.test.ts)、[persona-onboarding.test.ts](../test/persona-onboarding.test.ts) 与 [persona-web.test.ts](../test/persona-web.test.ts) 8/8 通过（含 Chromium 端到端）；Android `flutter analyze` 与 26 项测试通过，Release APK `1.0.0+10` 已覆盖安装到小米 13。
+- 切换前与停服后均确认 `assistant` 与 `lxy` 队列全部空闲（无 `queued`/`running` 请求）；停服一致备份位于 `/var/backups/personal-assistant/persona-20261129T060947Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 发布包经 `npm ci --omit=dev --ignore-scripts` 安装，`current` 原子切换后依次启动两个账号服务与入口服务。上线后 3 个服务均为 `active` 且按各自非 root 账号运行，近 3 分钟无 warning 及以上日志，VPS 可用内存约 563 MiB、未使用 Swap。本机 `primary /api/persona` 与 `lxy /api/persona` 均返回 `initialized:false`、`version:0` 的空快照（一次性引导留待用户首次打开聊天时触发，验收未主动写入）；Web 产物 `index-oMqPSdCf.js` 已包含角色设定面板。公网 `/`、`/goals`、`/tasks`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/persona`、`/api/models`、`/api/client/v1/session` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261128-admin-stale-models-01` 后重启，不覆盖用户数据目录；本版无数据迁移，旧版不读取 `persona.json`。
