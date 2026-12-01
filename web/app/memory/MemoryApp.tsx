@@ -13,6 +13,24 @@ type MemoryChange = {
 	revision: number;
 	undoEntry: string | null;
 };
+type ReflectionStatus =
+	| "succeeded"
+	| "skipped_no_new_messages"
+	| "skipped_needs_review"
+	| "skipped_disabled"
+	| "failed";
+
+type MemoryReflection = {
+	enabled: boolean;
+	timeZone: string;
+	windowStart: string;
+	windowEnd: string;
+	lastRunAt: number | null;
+	lastStatus: ReflectionStatus | null;
+	lastAddedCount: number;
+	lastUpdatedCount: number;
+	lastErrorSummary: string | null;
+};
 type MemorySnapshot = {
 	markdown: string;
 	version: string;
@@ -20,6 +38,7 @@ type MemorySnapshot = {
 	changes: MemoryChange[];
 	forgottenAt: number | null;
 	needsReview: boolean;
+	reflection: MemoryReflection;
 };
 
 type MemoryApiResult =
@@ -40,6 +59,37 @@ const changeLabels: Record<ChangeKind, string> = {
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 
+function reflectionSummary(reflection: MemoryReflection): string {
+	const at = (text: string) =>
+		reflection.lastRunAt === null ? text : `上次复盘：${dateFormat.format(reflection.lastRunAt)} · ${text}`;
+	let last: string;
+	switch (reflection.lastStatus) {
+		case null:
+			last = "尚未运行";
+			break;
+		case "succeeded": {
+			const counts = [`新增 ${reflection.lastAddedCount} 条`];
+			if (reflection.lastUpdatedCount > 0) counts.push(`更新 ${reflection.lastUpdatedCount} 条`);
+			last = at(`${counts.join("、")}推测`);
+			break;
+		}
+		case "skipped_no_new_messages":
+			last = at("无新消息已跳过");
+			break;
+		case "skipped_needs_review":
+			last = "已暂停：长期记忆需整理";
+			break;
+		case "skipped_disabled":
+			last = "今日未运行";
+			break;
+		case "failed":
+			last = `上次复盘失败：${reflection.lastErrorSummary ?? "原因未知"}`;
+			break;
+	}
+	if (reflection.enabled) return last;
+	return last === "尚未运行" ? "已关闭" : `已关闭 · ${last}`;
+}
+
 type MemoryAppProps = {
 	registerLeaveGuard: (guard: ((proceed: () => void) => boolean) | null) => void;
 };
@@ -58,6 +108,7 @@ export function MemoryApp({ registerLeaveGuard }: MemoryAppProps) {
 	});
 	const [pendingForget, setPendingForget] = useState<{ id: string; text: string; version: string } | undefined>();
 	const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard | null>(null);
+	const [reflectionBusy, setReflectionBusy] = useState(false);
 
 	const dirty = snapshot !== undefined && draft !== snapshot.markdown;
 	const hasConflict = Boolean(latest);
@@ -169,6 +220,34 @@ export function MemoryApp({ registerLeaveGuard }: MemoryAppProps) {
 		setStatus({ text: "已采用服务器最新版，草稿已放弃。", error: false });
 	}
 
+	async function handleToggleReflection(next: boolean) {
+		if (!snapshot || reflectionBusy) return;
+		const previous = snapshot.reflection;
+		setReflectionBusy(true);
+		setSnapshot({ ...snapshot, reflection: { ...previous, enabled: next } });
+		try {
+			const response = await apiRequest<MemoryReflection & { error?: string }>(
+				"/api/memory/reflection",
+				{ enabled: next },
+				"PUT",
+			);
+			if (!response.ok) throw new Error(response.data.error ?? "夜间复盘设置未保存，请重试。");
+			const reflection = response.data;
+			setSnapshot((current) => (current ? { ...current, reflection } : current));
+			setStatus({ text: next ? "已开启夜间复盘。" : "已关闭夜间复盘。", error: false });
+		} catch (error) {
+			setSnapshot((current) =>
+				current ? { ...current, reflection: { ...current.reflection, enabled: previous.enabled } } : current,
+			);
+			setStatus({
+				text: error instanceof Error ? error.message : "夜间复盘设置未保存，请重试。",
+				error: true,
+			});
+		} finally {
+			setReflectionBusy(false);
+		}
+	}
+
 	const statements = snapshot?.entries.filter(({ kind }) => kind !== "inference") ?? [];
 	const inferences = snapshot?.entries.filter(({ kind }) => kind === "inference") ?? [];
 	const listActionsDisabled = busy || dirty || hasConflict;
@@ -200,6 +279,34 @@ export function MemoryApp({ registerLeaveGuard }: MemoryAppProps) {
 						</button>
 					</div>
 				</div>
+
+				{snapshot && (
+					<section className="reflection-bar" aria-labelledby="reflection-title">
+						<div className="reflection-switch-block">
+							<label className="reflection-switch" htmlFor="reflection-enabled">
+								<input
+									id="reflection-enabled"
+									type="checkbox"
+									role="switch"
+									aria-checked={snapshot.reflection.enabled}
+									checked={snapshot.reflection.enabled}
+									disabled={reflectionBusy}
+									onChange={(event) => void handleToggleReflection(event.target.checked)}
+								/>
+								<span className="reflection-track" aria-hidden="true">
+									<span className="reflection-thumb" />
+								</span>
+								<span id="reflection-title">夜间复盘</span>
+							</label>
+							<p className="reflection-hint">
+								每天 {snapshot.reflection.windowStart} 自动整理跨会话推测，只写入「推测」。
+							</p>
+						</div>
+						<p id="reflection-status" className="reflection-status">
+							{reflectionSummary(snapshot.reflection)}
+						</p>
+					</section>
+				)}
 
 				{(status.text || !snapshot || snapshot.needsReview) && (
 					<div className="status-bar" data-error={status.error ? "true" : undefined}>

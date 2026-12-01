@@ -345,6 +345,69 @@ test("persona API agrees across web and device paths, stays isolated per account
 	assert.deepEqual(await read(web, "/api/persona"), versioned);
 });
 
+test("nightly reflection switch agrees across web and device paths and stays isolated per account", async (t) => {
+	const app = await start(t);
+	const web = await app.webSession("assistant", primaryPass);
+	const phone = await app.loginDevice("assistant", primaryPass, "Xiaomi 13", "android");
+	const lxyPhone = await app.loginDevice("lxy", secondaryPass, "Pixel 8", "android");
+	const lxyWeb = await app.webSession("lxy", secondaryPass);
+	type Reflection = {
+		enabled: boolean;
+		timeZone: string;
+		windowStart: string;
+		windowEnd: string;
+		lastRunAt: number | null;
+		lastStatus: string | null;
+		lastAddedCount: number;
+		lastUpdatedCount: number;
+		lastErrorSummary: string | null;
+	};
+	type Target = { request: (path: string, init?: RequestInit) => Promise<Response> };
+	const reflection = async (target: Target, path: string) => {
+		const response = await target.request(path);
+		assert.equal(response.status, 200);
+		return ((await response.json()) as { reflection: Reflection }).reflection;
+	};
+	const toggle = (target: Target, path: string, enabled: unknown) =>
+		target.request(path, {
+			method: "PUT",
+			headers: { "content-type": "application/json", origin },
+			body: JSON.stringify({ enabled }),
+		});
+
+	const initial = await reflection(web, "/api/memory");
+	assert.deepEqual(await reflection(phone, "/api/client/v1/memory"), initial);
+	assert.deepEqual(initial, {
+		enabled: true,
+		timeZone: "Asia/Shanghai",
+		windowStart: "03:30",
+		windowEnd: "07:30",
+		lastRunAt: null,
+		lastStatus: null,
+		lastAddedCount: 0,
+		lastUpdatedCount: 0,
+		lastErrorSummary: null,
+	});
+
+	assert.equal((await toggle(web, "/api/memory/reflection", "off")).status, 400);
+	assert.equal((await toggle(phone, "/api/client/v1/memory/reflection", "off")).status, 400);
+
+	const disabled = await toggle(web, "/api/memory/reflection", false);
+	assert.equal(disabled.status, 200);
+	assert.equal(((await disabled.json()) as Reflection).enabled, false);
+	assert.equal((await reflection(phone, "/api/client/v1/memory")).enabled, false);
+	assert.equal((await reflection(lxyWeb, "/api/memory")).enabled, true);
+	assert.equal((await reflection(lxyPhone, "/api/client/v1/memory")).enabled, true);
+
+	const enabled = await toggle(phone, "/api/client/v1/memory/reflection", true);
+	assert.equal(enabled.status, 200);
+	assert.equal(((await enabled.json()) as Reflection).enabled, true);
+	assert.equal((await reflection(web, "/api/memory")).enabled, true);
+
+	const tasks = (await (await phone.request("/api/client/v1/tasks")).json()) as { jobs: unknown[] };
+	assert.deepEqual(tasks.jobs, []);
+});
+
 test("client login enforces failure rate limit", async (t) => {
 	const app = await start(t);
 	for (let i = 0; i < 8; i++) {

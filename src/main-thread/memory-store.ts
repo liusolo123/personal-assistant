@@ -25,6 +25,7 @@ import {
 	sectionedMemory,
 } from "./memory-markdown.ts";
 import { memoryPrompt, memoryReviewBytes } from "./memory-prompt.ts";
+import { MemoryReflection, type ReflectionState } from "./memory-reflection.ts";
 
 type Outcome = { kind: "saved" | "unchanged" | "conflict" | "credential" | "invalid" | "unavailable" | "unsectioned" };
 type Item = { raw: string; kind: MemoryKind };
@@ -64,15 +65,17 @@ export class MemoryStore {
 	readonly #dir: string;
 	readonly #db: DatabaseSync;
 	readonly #ledger: MemoryLedger;
+	readonly #reflection: MemoryReflection;
 	readonly #expiry: NodeJS.Timeout;
 
-	constructor(dir: string) {
+	constructor(dir: string, options: { timeZone?: string } = {}) {
 		this.#dir = dir;
 		this.#path = join(dir, "MEMORY.md");
 		this.#stage = join(dir, ".MEMORY.md.pending");
 		this.#db = new DatabaseSync(join(dir, "memory.db"));
 		try {
 			this.#ledger = new MemoryLedger(this.#db);
+			this.#reflection = new MemoryReflection(this.#db, options.timeZone ?? "Asia/Shanghai");
 			this.#recover();
 			this.#migrate();
 			this.#ledger.prune();
@@ -97,6 +100,14 @@ export class MemoryStore {
 	markdown(): string {
 		this.#recover();
 		return existsSync(this.#path) ? readFileSync(this.#path, "utf8").replace(/\r\n?/g, "\n") : initial;
+	}
+
+	reflection(): ReflectionState {
+		return this.#reflection.state();
+	}
+
+	setReflectionEnabled(enabled: boolean): ReflectionState {
+		return this.#reflection.setEnabled(enabled);
 	}
 
 	modelView() {
@@ -167,6 +178,7 @@ export class MemoryStore {
 				.map((change) => ({ ...change, undoEntry: undoable.get(change.revision) ?? null })),
 			forgottenAt: state.forgottenAt,
 			needsReview: Buffer.byteLength(memoryPrompt(markdown)) >= memoryReviewBytes,
+			reflection: this.#reflection.state(),
 		};
 	}
 

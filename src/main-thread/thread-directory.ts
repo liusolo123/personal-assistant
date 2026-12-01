@@ -167,6 +167,10 @@ export class ThreadDirectory {
 					options.modelSelection ?? process.env.ASSISTANT_MODEL,
 				);
 			}
+			// Long-term memory is account state, not page state: it opens with the service (ADR 0041).
+			directory.#memory = new MemoryStore(directory.#dataDir, {
+				timeZone: options.timeZone ?? "Asia/Shanghai",
+			});
 			await directory.#worker("main", null);
 			// Open only side threads with unfinished work on startup; others open lazily on demand (ADR 0021).
 			for (const thread of directory.#rows()) {
@@ -498,7 +502,6 @@ export class ThreadDirectory {
 					},
 					openSession: async (manager) => {
 						if (id === "main") {
-							this.#memory = new MemoryStore(this.#dataDir);
 							this.#goals = new GoalStore(
 								this.#dataDir,
 								this.#options.timeZone ?? "Asia/Shanghai",

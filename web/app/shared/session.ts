@@ -25,7 +25,7 @@ export type ApiResponse<T> = { ok: boolean; status: number; data: T };
 export async function apiRequest<T>(
 	path: string,
 	body?: object,
-	method: "GET" | "POST" | "DELETE" = body === undefined ? "GET" : "POST",
+	method: "GET" | "POST" | "PUT" | "DELETE" = body === undefined ? "GET" : "POST",
 ): Promise<ApiResponse<T>> {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 12_000);

@@ -148,6 +148,7 @@ async function route(
 	if (
 		directory &&
 		(url === "/api/memory" ||
+			url === "/api/memory/reflection" ||
 			url === "/api/memory/forget" ||
 			url === "/api/memory/confirm" ||
 			url === "/api/memory/undo")
@@ -981,6 +982,25 @@ async function manageMemory(
 		const store = getStore();
 		if (store) json(response, 200, store.snapshot());
 		else json(response, 503, { error: "长期记忆暂时不可用。" });
+		return;
+	}
+	if (request.method === "PUT" && url === "/api/memory/reflection") {
+		const store = getStore();
+		if (!store) {
+			json(response, 503, { error: "长期记忆暂时不可用。" });
+			return;
+		}
+		const body = await readBody(request, response);
+		if (body === undefined) return;
+		if (!body || typeof body !== "object" || !("enabled" in body) || typeof body.enabled !== "boolean") {
+			json(response, 400, { error: "夜间复盘开关必须是布尔值。" });
+			return;
+		}
+		json(response, 200, store.setReflectionEnabled(body.enabled));
+		return;
+	}
+	if (url === "/api/memory/reflection") {
+		json(response, 405, { error: "不支持此操作。" });
 		return;
 	}
 	if (request.method !== "POST") {
