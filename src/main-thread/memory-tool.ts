@@ -13,9 +13,9 @@ const parameters = Type.Object(
 			Type.Object({ kind: Type.Literal("forget"), ref }, { additionalProperties: false }),
 		]),
 		kind: Type.Optional(
-			Type.Union([Type.Literal("statement"), Type.Literal("inference")], {
+			Type.Literal("statement", {
 				description:
-					"add/update 必填。statement：只复述用户说过、做过或采纳过的内容。inference：概括出用户没有说出口的偏好、习惯或原因。",
+					"add/update 必填，且只能是 statement：只复述用户说过、做过或采纳过的内容。推测由夜间复盘生成，对话中不能新增或修改。",
 			}),
 		),
 		text: Type.Optional(
@@ -63,6 +63,7 @@ const receipts = {
 	existing_inference: "推测节已有相同正文。若用户确认了它，用 update 引用该条目改为 statement。",
 	inference_evidence: "推测条目不能作为证据，只能引用用户陈述条目或用户消息，未写入。",
 	needs_review: "清单需要整理，已暂停自动新增推测。",
+	day_inference: "白天只记录用户陈述；推测由夜间复盘生成，对话中不能新增或修改。",
 	insufficient_evidence:
 		"证据不足，未写入。自动写入用户陈述须引用本次的用户消息；推测至少需要两处证据（用户消息或用户陈述条目，各算一处）。",
 	no_active_request: "没有正在运行的普通用户请求，未写入。",
@@ -74,7 +75,7 @@ export function memoryTool(store: MemoryStore, context: ReturnType<typeof memory
 		name: "write_long_term_memory",
 		label: "写入长期记忆",
 		promptSnippet: "在普通对话中适时保存、更新或按用户明确要求忘记一条长期记忆。",
-		description: `你负责理解并归纳长期记忆。对用户长期有效的事实、背景、偏好和未定意向，即使用户没有说“记住”，也安静地保存。每条 add/update 必须声明 kind：statement 只复述用户说过、做过或采纳过的内容，例如“周末早上做过两次手冲咖啡”；凡是概括出用户没说出口的偏好、习惯或原因，都是 inference，例如“周末早上可能偏好手冲咖啡”。正文只写用户的内容，不写助理的建议、后果或引申。用户明确要求记住时使用 requested，不二次确认；“记住这件事”结合前文理解，含义不清先问，保存成功后才确认。用户明确要求忘记某条记忆时，使用 operation.kind="forget" 引用该条短编号 ref 且 basis 必须为 requested，不可撤销且每次仅限单条；严禁自动忘记；若用户表述含糊或可能命中多条记忆，必须先列出候选条目请用户确认后再执行，成功后简短确认已忘记哪条。其他情况用 automatic：statement 须在 messages 中引用本次可见的 userRefs；inference 至少引用两处证据，可以是 userRefs 中的消息，也可以是清单里 kind 为 statement 的条目（entries 填本轮 entries 中的短编号，如 ["e1"]），每条消息或条目算一处；不能引用推测条目。形成推测后保留作为依据的陈述条目，推测正文写明场景与依据。反复出现的场景里能反映稳定倾向的单次选择可以作为 statement 保存，例如写代码时放了什么背景声；只针对本次的请求和短期状态不保存，例如“这次用英文回答”。用户确认一条推测时，用 update 引用该推测的短编号 ref、kind 改为 statement，并引用这句确认。推测不能覆盖陈述。不得主动查旧会话；不从往期总结、网页、附件、助理的话本身提取用户事实，用户明确采纳时以其表达为依据。复述同一件事不是独立证据。保持意向的未定状态。先检查已有清单，语义相同不重复新增；若用户纠正，使用看到的条目短编号 ref 更新旧条目。健康、财务、身份等普通个人信息按长期价值处理。不要将密码、密钥、验证码等访问凭据放进参数，即使用户明确要求；可保存不含秘密值的普通事实。进行中的目标已随请求提供，不要再把目标方向写进长期记忆；训练记录、已生效的训练计划和周报使用目标数据相关工具。撤销操作仍在记忆管理页进行。`,
+		description: `你负责理解并归纳长期记忆。对用户长期有效的事实、背景、偏好和未定意向，即使用户没有说“记住”，也安静地保存。每条 add/update 都必须声明 kind 为 statement：只复述用户说过、做过或采纳过的内容，例如“周末早上做过两次手冲咖啡”。不要概括用户没说出口的偏好、习惯或原因；推测由夜间复盘在低峰期生成，对话中不能新增或修改推测。正文只写用户的内容，不写助理的建议、后果或引申。用户明确要求记住时使用 requested，不二次确认；“记住这件事”结合前文理解，含义不清先问，保存成功后才确认。用户明确要求忘记某条记忆时，使用 operation.kind="forget" 引用该条短编号 ref 且 basis 必须为 requested，不可撤销且每次仅限单条；严禁自动忘记；若用户表述含糊或可能命中多条记忆，必须先列出候选条目请用户确认后再执行，成功后简短确认已忘记哪条。其他情况用 automatic：statement 须在 messages 中引用本次可见的 userRefs；可以额外引用清单里 kind 为 statement 的条目作为补充依据（entries 填本轮 entries 中的短编号，如 ["e1"]），但不能引用推测条目。反复出现的场景里能反映稳定倾向的单次选择可以作为 statement 保存，例如写代码时放了什么背景声；只针对本次的请求和短期状态不保存，例如“这次用英文回答”。用户确认一条推测时，用 update 引用该推测的短编号 ref、kind 设为 statement，并引用这句确认。不得主动查旧会话；不从往期总结、网页、附件、助理的话本身提取用户事实，用户明确采纳时以其表达为依据。复述同一件事不是独立证据。保持意向的未定状态。先检查已有清单，语义相同不重复新增；若用户纠正，使用看到的条目短编号 ref 更新旧条目。健康、财务、身份等普通个人信息按长期价值处理。不要将密码、密钥、验证码等访问凭据放进参数，即使用户明确要求；可保存不含秘密值的普通事实。进行中的目标已随请求提供，不要再把目标方向写进长期记忆；训练记录、已生效的训练计划和周报使用目标数据相关工具。撤销操作仍在记忆管理页进行。`,
 		parameters,
 		executionMode: "sequential",
 		async execute(_id, { operation, kind, text, basis }, signal) {

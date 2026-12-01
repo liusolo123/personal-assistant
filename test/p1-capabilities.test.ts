@@ -115,6 +115,36 @@ describe("in-chat single-entry memory forget (ADR 0029)", () => {
 		const stale = store.forgetTarget(staleHandle, "主会话");
 		assert.equal(stale, "conflict");
 	});
+
+	test("daytime chat exposes only statements and rejects inference writes (ADR 0041)", async (t) => {
+		const dir = await mkdtemp(join(tmpdir(), "assistant-p1-memory-day-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const store = new MemoryStore(dir);
+		t.after(() => store.close());
+		const tool = memoryTool(
+			store,
+			memoryContext(store, () => undefined),
+			() => "主会话",
+		);
+
+		const parameters = JSON.stringify(tool.parameters);
+		assert.match(parameters, /"const":"statement"/);
+		assert.doesNotMatch(parameters, /inference/);
+
+		assert.equal(
+			store.apply({ kind: "add" }, "statement", "我习惯早上跑步", { kind: "requested" }, "主会话"),
+			"saved",
+		);
+		assert.equal(
+			store.apply({ kind: "add" }, "inference", "我可能喜欢晨跑", { kind: "requested" }, "主会话"),
+			"day_inference",
+		);
+		assert.deepEqual(
+			store.snapshot().entries.map(({ text, kind }) => [kind, text]),
+			[["statement", "我习惯早上跑步"]],
+		);
+		assert.equal(store.snapshot().changes.length, 1);
+	});
 });
 
 describe("generalized fact records and trackers (ADR 0030)", () => {

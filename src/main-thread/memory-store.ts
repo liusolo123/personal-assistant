@@ -54,7 +54,8 @@ export type MemoryWrite =
 	| "existing_inference"
 	| "inference_evidence"
 	| "insufficient_evidence"
-	| "needs_review";
+	| "needs_review"
+	| "day_inference";
 const initial = sectionedMemory("", "");
 
 export class MemoryStore {
@@ -112,8 +113,10 @@ export class MemoryStore {
 		};
 	}
 
-	/** Places one model-declared entry in its section after checking the target, the evidence and the kind rules. */
+	/** Places one model-declared statement after checking the target, the evidence and the kind rules. */
 	apply(operation: MemoryOperation, kind: MemoryKind, text: string, basis: MemoryBasis, source: string): MemoryWrite {
+		// Nightly reflection is the only writer of inferences (ADR 0041).
+		if (kind === "inference") return "day_inference";
 		const current = this.markdown();
 		const entries = memoryEntries(current);
 		const versions = this.#ledger.entryVersions();
@@ -132,23 +135,15 @@ export class MemoryStore {
 			return "ambiguous";
 		const same = previous ? [previous] : entries.filter((entry) => entry.text === text);
 		if (same.some((entry) => entry.text === text && entry.kind === kind)) return "unchanged";
-		if (kind === "inference" && (previous ?? same[0])?.kind === "statement") return "confirmed_entry";
 		if (!previous && same.length) return "existing_inference";
-		if (basis.kind === "automatic") {
-			const evidence = basis.messages.length + cited.length;
-			if (kind === "statement" ? basis.messages.length === 0 : evidence < 2) return "insufficient_evidence";
-			if (kind === "inference" && !previous && Buffer.byteLength(memoryPrompt(current)) >= memoryReviewBytes)
-				return "needs_review";
-		}
+		if (basis.kind === "automatic" && basis.messages.length === 0) return "insufficient_evidence";
 		const change: ChangeKind = previous
 			? previous.kind === "inference" && kind === "statement"
 				? "confirm"
 				: "correct"
 			: basis.kind === "requested"
 				? "remember"
-				: kind === "inference"
-					? "infer"
-					: "learn";
+				: "learn";
 		return this.#write(current, entries, { text, kind }, previous, source, change) ? "saved" : "invalid";
 	}
 

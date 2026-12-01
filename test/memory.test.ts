@@ -13,6 +13,7 @@ import type { MemoryStore } from "../src/main-thread/memory-store.ts";
 import { Browser, CHROMIUM } from "./browser-support.ts";
 
 type Memory = ReturnType<MemoryStore["snapshot"]>;
+type Reflection = Memory["reflection"];
 type Request = { requestId: string; status: string; user: { text: string }; replies: { text: string }[] };
 type ModelCall = {
 	id: string;
@@ -213,31 +214,33 @@ test("ordinary turns can write quietly; a committed write survives stop or failu
 	);
 });
 
-test("inference needs two visible user references, and forgetting leaves chat intact", async (t) => {
+test("daytime chat only writes statements and can confirm an existing inference", async (t) => {
 	const app = await start(t, await temp(t));
+	const initial = await app.memory();
+	const seeded = await app.save(initial.version, sectionedMemory("- 喜欢晨跑", "- 偏好简短回复"));
 	const side = await app.create("音乐");
 	await app.message("main", "piano", "上周一工作时我主动选了钢琴");
 	await app.message("main", "lofi", "上周三工作时我主动选了lofi");
+
 	const text = "工作时可能偏好纯音乐。依据：上周一选钢琴，上周三选 lofi。";
 	const kind = "inference";
-	assert.equal(await app.write("main", "one", { text, kind, evidence: [0] }), "insufficient_evidence");
-	assert.equal(await app.write(side, "other", { text, kind, evidence: [0, 1] }), "not_seen");
-	assert.equal(await app.write("main", "two", { text, kind, evidence: [0, 1] }), "saved");
-	const inferred = await app.memory();
-	assert.equal(inferred.changes[0].kind, "infer");
-	assert.equal(inferred.entries[0].kind, "inference");
-	assert.match(inferred.markdown, /## 推测\n\n- 工作时可能偏好纯音乐/);
-	assert.equal(await app.write("main", "correct", { text: "工作时偏好人声", target: 0, evidence: [-1] }), "saved");
+	assert.equal(await app.write("main", "one", { text, kind, evidence: [0] }), "tool rejected the call");
+	assert.equal(await app.write(side, "other", { text, kind, evidence: [0, 1] }), "tool rejected the call");
+	assert.deepEqual((await app.memory()).entries, seeded.entries);
+	assert.equal(await app.write("main", "confirm", { text: "偏好简短回复", target: 1, evidence: [-1] }), "saved");
 	assert.equal((await app.memory()).changes[0].kind, "confirm");
-	assert.equal((await app.memory()).entries[0].kind, "statement");
-	assert.equal(await app.write("main", "overwrite", { text, kind, target: 0, evidence: [0, 1] }), "confirmed_entry");
+	assert.equal((await app.memory()).entries[1].kind, "statement");
+	assert.equal(
+		await app.write("main", "overwrite", { text: "偏好简短回复", kind, target: 1, evidence: [0, 1] }),
+		"tool rejected the call",
+	);
 	assert.equal(await app.write("main", "try-forget", { text, operation: "forget" }), "tool rejected the call");
 	const raw = await readFile(join(app.dir, "main.jsonl"), "utf8");
-	const forgotten = await app.forget(0);
+	const forgotten = await app.forget(1);
 	assert(forgotten.forgottenAt);
 	assert(forgotten.changes.every(({ undoEntry }) => undoEntry === null));
 	assert.equal(await readFile(join(app.dir, "main.jsonl"), "utf8"), raw);
-	assert.equal(await app.write("main", "old", { text, kind, evidence: [0, 1] }), "not_seen");
+	assert.equal(await app.write("main", "old", { text, kind, evidence: [0, 1] }), "tool rejected the call");
 	assert.equal(await app.write("main", "requested", { text: "工作时偏好人声" }), "saved");
 });
 
@@ -319,7 +322,7 @@ test("undo is selective, persists across restart and expires without changing th
 	);
 });
 
-test("long lists pause new inferences but still accept explicit saves and enter requests in full", async (t) => {
+test("long lists still accept explicit saves and enter requests in full", async (t) => {
 	const app = await start(t, await temp(t));
 	const large = sectionedMemory(
 		Array.from({ length: 95 }, (_, n) => `- 工作清单 ${n}：每周复核事项、计划与进度。`).join("\n"),
@@ -330,7 +333,7 @@ test("long lists pause new inferences but still accept explicit saves and enter 
 	await app.message("main", "first", "上周一工作时我主动选了钢琴");
 	assert.equal(
 		await app.write("main", "second", { text: "工作时可能偏好纯音乐", kind: "inference", evidence: [0, -1] }),
-		"needs_review",
+		"tool rejected the call",
 	);
 	await app.message("main", "explicit", "记住最后一个清单条目");
 	const memory = await app.memory();
@@ -362,57 +365,60 @@ test("forget removes an earlier correction's recoverable copy of the forgotten e
 	}
 });
 
-test("the declared kind picks the section and inferences need two pieces of evidence", async (t) => {
+test("daytime statements need a visible user reference and inferences are rejected", async (t) => {
 	const app = await start(t, await temp(t));
 	const piano = "写代码时用过钢琴曲";
 	assert.equal(await app.write("main", "piano", { text: piano, cite: [] }), "insufficient_evidence");
 	assert.equal(await app.write("main", "piano-said", { text: piano, evidence: [-1] }), "saved");
+	await app.save((await app.memory()).version, sectionedMemory(`- ${piano}`, "- 写代码时可能偏好纯音乐"));
 	const inference = "写代码时可能偏好纯音乐。依据：用过钢琴曲，这次选了 lofi。";
 	const kind = "inference";
-	assert.equal(await app.write("main", "one", { text: inference, kind, cite: [0] }), "insufficient_evidence");
-	assert.equal(await app.write("main", "two", { text: inference, kind, cite: [0], evidence: [-1] }), "saved");
-	const formed = await app.memory();
-	assert.deepEqual(
-		formed.entries.map(({ text, kind }) => [kind, text]),
-		[
-			["statement", piano],
-			["inference", inference],
-		],
+	assert.equal(await app.write("main", "one", { text: inference, kind, cite: [0] }), "tool rejected the call");
+	assert.equal(
+		await app.write("main", "two", { text: inference, kind, cite: [0], evidence: [-1] }),
+		"tool rejected the call",
 	);
-	assert.equal(formed.markdown, sectionedMemory(`- ${piano}`, `- ${inference}`));
 	assert.equal(
 		await app.write("main", "on-inference", { text: "写代码时可能偏好安静", kind, cite: [1], evidence: [-1] }),
-		"inference_evidence",
+		"tool rejected the call",
 	);
 	assert.equal(
-		await app.write("main", "unconfirmed", { text: inference, target: 1, cite: [0] }),
-		"insufficient_evidence",
+		await app.write("main", "statement-cites-inference", { text: "写代码时喜欢安静", cite: [1] }),
+		"inference_evidence",
 	);
 	assert.equal(await app.write("main", "confirm", { text: "写代码时喜欢纯音乐", target: 1, evidence: [-1] }), "saved");
 	const confirmed = await app.memory();
 	assert.equal(confirmed.changes[0].kind, "confirm");
+	assert.equal(confirmed.entries[1].kind, "statement");
 	assert.equal(confirmed.markdown, sectionedMemory(`- ${piano}\n\n- 写代码时喜欢纯音乐`, ""));
 	const undone = (await app.api(
 		"/api/memory/undo",
 		{ version: confirmed.version, revision: confirmed.changes[0].revision },
 		200,
 	)) as Memory;
-	assert.equal(undone.markdown, sectionedMemory(`- ${piano}`, `- ${inference}`));
+	assert.equal(undone.markdown, sectionedMemory(`- ${piano}`, "- 写代码时可能偏好纯音乐"));
 });
 
-test("after a forget, kept entries stay citable and forgetting does not cascade", async (t) => {
+test("after a forget, new statements still save and forgetting does not cascade", async (t) => {
 	const app = await start(t, await temp(t));
 	await app.message("main", "piano", "记住写代码时用过钢琴曲");
 	await app.message("main", "other", "记住要被忘记的条目");
 	await app.forget(1);
-	const text = "写代码时可能偏好纯音乐";
-	const kind = "inference";
-	assert.equal(await app.write("main", "old", { text, kind, cite: [0], evidence: [0] }), "not_seen");
-	assert.equal(await app.write("main", "kept", { text, kind, cite: [0], evidence: [-1] }), "saved");
+	assert.equal(
+		await app.write("main", "inference", {
+			text: "写代码时可能偏好纯音乐",
+			kind: "inference",
+			cite: [0],
+			evidence: [0],
+		}),
+		"tool rejected the call",
+	);
+	await app.message("main", "new", "这周又选了钢琴曲");
+	assert.equal(await app.write("main", "kept", { text: "写代码时喜欢钢琴曲", evidence: [-1] }), "saved");
 	const forgotten = await app.forget(0);
 	assert.deepEqual(
-		forgotten.entries.map(({ text, kind }) => [kind, text]),
-		[["inference", text]],
+		forgotten.entries.map(({ text }) => text),
+		["写代码时喜欢钢琴曲"],
 	);
 });
 
@@ -648,6 +654,100 @@ test("confirming an inference moves it to statements with undo support and works
 	assert.deepEqual(browser.consoleErrors(), []);
 });
 
+test("nightly reflection state is available before any chat and keeps its switch across restart", async (t) => {
+	const dir = await temp(t);
+	const app = await start(t, dir);
+	const initial = await app.memory();
+	assert.deepEqual(initial.reflection, {
+		enabled: true,
+		timeZone: "Asia/Shanghai",
+		windowStart: "03:30",
+		windowEnd: "07:30",
+		lastRunAt: null,
+		lastStatus: null,
+		lastAddedCount: 0,
+		lastUpdatedCount: 0,
+		lastErrorSummary: null,
+	});
+	const tasks = (await app.api("/api/tasks", undefined, 200)) as { jobs: unknown[] };
+	assert.deepEqual(tasks.jobs, []);
+	for (const body of [{ enabled: "off" }, { enabled: 1 }, {}]) {
+		await app.put("/api/memory/reflection", body, 400);
+	}
+	await app.api("/api/memory/reflection", { enabled: false }, 405);
+	const off = (await app.put("/api/memory/reflection", { enabled: false }, 200)) as Reflection;
+	assert.equal(off.enabled, false);
+	assert.equal((await app.memory()).reflection.enabled, false);
+	await app.stop();
+	const restarted = await start(t, dir);
+	assert.equal((await restarted.memory()).reflection.enabled, false);
+	const on = (await restarted.put("/api/memory/reflection", { enabled: true }, 200)) as Reflection;
+	assert.equal(on.enabled, true);
+});
+
+test("nightly reflection status bar shows the switch and every run state without a manual trigger", async (t) => {
+	if (!CHROMIUM) return;
+	const dir = await temp(t);
+	const app = await start(t, dir);
+	const browser = await Browser.start();
+	t.after(() => browser.close());
+	await browser.setViewport(390, 844);
+	await browser.open(`${app.url}/memory`);
+	await browser.waitFor('Boolean(document.querySelector("#reflection-status"))', 5000, "reflection status bar");
+	assert.equal(await browser.evaluate('document.querySelector("#reflection-status")?.textContent'), "尚未运行");
+	assert.equal(await browser.evaluate('document.querySelector("#reflection-enabled")?.checked'), true);
+	assert.equal(
+		await browser.evaluate(
+			'[...document.querySelectorAll("button")].some((button) => button.textContent?.includes("立即复盘"))',
+		),
+		false,
+	);
+	await browser.evaluate('document.querySelector("#reflection-enabled").click()');
+	await browser.waitFor(
+		'document.querySelector("#reflection-status")?.textContent === "已关闭"',
+		5000,
+		"disabled reflection",
+	);
+	assert.equal((await app.memory()).reflection.enabled, false);
+	await browser.open(`${app.url}/memory`);
+	await browser.waitFor('Boolean(document.querySelector("#reflection-status"))', 5000, "reloaded status bar");
+	assert.equal(await browser.evaluate('document.querySelector("#reflection-enabled")?.checked'), false);
+	assert.equal(await browser.evaluate('document.querySelector("#reflection-status")?.textContent'), "已关闭");
+
+	const at = Date.parse("2026-11-30T03:31:00+08:00");
+	seedReflection(dir, { status: "succeeded", at, added: 2, updated: 1 });
+	await browser.open(`${app.url}/memory`);
+	await browser.waitFor('Boolean(document.querySelector("#reflection-status"))', 5000, "success status");
+	let summary = await browser.evaluate<string>('document.querySelector("#reflection-status")?.textContent ?? ""');
+	assert.match(summary, /新增 2 条/);
+	assert.match(summary, /更新 1 条/);
+	assert.equal(await browser.evaluate('document.querySelector("#reflection-enabled")?.checked'), true);
+
+	for (const [seed, expected] of [
+		[{ status: "skipped_no_new_messages", at }, /无新消息已跳过/],
+		[{ status: "skipped_needs_review", at }, /长期记忆需整理/],
+		[{ status: "skipped_disabled", at, enabled: false }, /已关闭 · 今日未运行/],
+		[{ status: "failed", at, error: "模型调用超时" }, /上次复盘失败：模型调用超时/],
+	] as const) {
+		seedReflection(dir, seed);
+		await browser.open(`${app.url}/memory`);
+		await browser.waitFor('Boolean(document.querySelector("#reflection-status"))', 5000, `status ${seed.status}`);
+		summary = await browser.evaluate<string>('document.querySelector("#reflection-status")?.textContent ?? ""');
+		assert.match(summary, expected);
+	}
+	assert.equal(await browser.evaluate('document.querySelector("main").scrollWidth <= innerWidth'), true);
+	assert.deepEqual(browser.consoleErrors(), []);
+
+	// A failed save rolls the switch back and reports it.
+	await app.stop();
+	await browser.evaluate('document.querySelector("#reflection-enabled").click()');
+	await browser.waitFor(
+		'document.querySelector("#reflection-enabled")?.checked === true && document.querySelector("#memory-status")?.textContent.includes("未收到服务器回执")',
+		5000,
+		"rollback after failed toggle",
+	);
+});
+
 async function temp(t: TestContext) {
 	const path = await mkdtemp(join(tmpdir(), "assistant-memory-"));
 	t.after(() => rm(path, { recursive: true, force: true }));
@@ -713,8 +813,18 @@ async function start(t: TestContext, dir: string) {
 			return state.requests.find((row) => row.requestId === requestId && row.status === status);
 		}, `request ${requestId}`);
 	const memory = async () => (await api("/api/memory", undefined, 200)) as Memory;
+	const put = async (path: string, body: object, expected: number) => {
+		const response = await fetch(`${url}${path}`, {
+			method: "PUT",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		});
+		assert.equal(response.status, expected, await response.clone().text());
+		return (await response.json()) as unknown;
+	};
 	return {
 		api,
+		put,
 		dir,
 		url,
 		stop,
@@ -750,6 +860,34 @@ async function start(t: TestContext, dir: string) {
 			return request(id, requestId);
 		},
 	};
+}
+
+function seedReflection(
+	dir: string,
+	seed: {
+		status: Reflection["lastStatus"];
+		at: number;
+		enabled?: boolean;
+		added?: number;
+		updated?: number;
+		error?: string;
+	},
+): void {
+	const db = new DatabaseSync(join(dir, "memory.db"));
+	try {
+		db.prepare(
+			"UPDATE memory_reflection SET enabled = ?, last_status = ?, last_run_at = ?, last_added_count = ?, last_updated_count = ?, last_error_summary = ? WHERE id = 1",
+		).run(
+			seed.enabled === false ? 0 : 1,
+			seed.status,
+			seed.at,
+			seed.added ?? 0,
+			seed.updated ?? 0,
+			seed.error ?? null,
+		);
+	} finally {
+		db.close();
+	}
 }
 
 async function wait<T>(read: () => T | Promise<T>, label: string): Promise<NonNullable<T>> {
