@@ -25,7 +25,12 @@ import {
 	sectionedMemory,
 } from "./memory-markdown.ts";
 import { memoryPrompt, memoryReviewBytes } from "./memory-prompt.ts";
-import { MemoryReflection, type ReflectionSkipStatus, type ReflectionState } from "./memory-reflection.ts";
+import {
+	MemoryReflection,
+	type ReflectionSkipStatus,
+	type ReflectionState,
+	type RejectedInference,
+} from "./memory-reflection.ts";
 
 type Outcome = { kind: "saved" | "unchanged" | "conflict" | "credential" | "invalid" | "unavailable" | "unsectioned" };
 type Item = { raw: string; kind: MemoryKind };
@@ -75,7 +80,8 @@ export type InferenceWrite =
 	| "inference_evidence"
 	| "insufficient_evidence"
 	| "needs_review"
-	| "not_inference";
+	| "not_inference"
+	| "rejected";
 const initial = sectionedMemory("", "");
 
 export class MemoryStore {
@@ -105,6 +111,7 @@ export class MemoryStore {
 		this.#expiry = setInterval(() => {
 			try {
 				this.#ledger.prune();
+				this.#reflection.prune();
 			} catch {
 				console.error("assistant: could not prune memory changes");
 			}
@@ -147,6 +154,14 @@ export class MemoryStore {
 
 	recordReflectionFailed(at: number, date: string, errorSummary: string): ReflectionState {
 		return this.#reflection.recordFailed(at, date, errorSummary);
+	}
+
+	rejectedInferences(): RejectedInference[] {
+		return this.#reflection.rejectedInferences();
+	}
+
+	rejectInference(text: string, at?: number): void {
+		this.#reflection.reject(text, at);
 	}
 
 	modelView() {
@@ -214,6 +229,8 @@ export class MemoryStore {
 		const forgottenAt = this.#ledger.state().forgottenAt ?? -Infinity;
 		if (basis.messages.some((at) => at <= forgottenAt)) return "old_evidence";
 		if (containsMemoryCredential(text)) return "credential";
+		// Undone or forgotten inferences never come back, even from the same message window.
+		if (this.#reflection.isRejected(text)) return "rejected";
 		if (previous && entries.some((entry) => entry.id !== previous.id && entry.text === previous.text))
 			return "ambiguous";
 		const same = previous ? [previous] : entries.filter((entry) => entry.text === text);
@@ -279,6 +296,7 @@ export class MemoryStore {
 		const markdown = place(current.markdown, entries, entry);
 		if (markdown === undefined) return { kind: "invalid" };
 		this.#commit(current.markdown, markdown, { changes: [{ kind: "forget", entries: 1 }], source, forget: entry });
+		if (entry.kind === "inference") this.#reflection.reject(entry.text);
 		return { kind: "saved" };
 	}
 
@@ -294,6 +312,7 @@ export class MemoryStore {
 		const markdown = place(current, entries, entry);
 		if (markdown === undefined) return "invalid";
 		this.#commit(current, markdown, { changes: [{ kind: "forget", entries: 1 }], source, forget: entry });
+		if (entry.kind === "inference") this.#reflection.reject(entry.text);
 		return "forgotten";
 	}
 
@@ -330,6 +349,10 @@ export class MemoryStore {
 		const markdown = place(current.markdown, entries, entry, before);
 		if (markdown === undefined) return { kind: "invalid" };
 		this.#commit(current.markdown, markdown, { changes: [{ kind: "undo", entries: 1 }], source: null });
+		// Undoing an inference add or update is the user rejecting that inference (ADR 0041).
+		const kind = this.#ledger.changes().find((candidate) => candidate.revision === revision)?.kind;
+		if (entry.kind === "inference" && (kind === "infer" || kind === "correct" || kind === "learn"))
+			this.#reflection.reject(entry.text);
 		return { kind: "saved" };
 	}
 

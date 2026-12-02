@@ -20,7 +20,7 @@ import { ReflectionRunner } from "../src/main-thread/reflection-runner.ts";
 import { reflectionToolName } from "../src/main-thread/reflection-tool.ts";
 
 type Plan = (prompt: string, results: string[]) => ReturnType<typeof fauxAssistantMessage>;
-type Capture = { tools?: readonly string[]; prompts: string[] };
+type Capture = { tools?: readonly string[]; prompts: string[]; instructions?: string };
 
 const early = Date.parse("2026-11-30T03:31:00+08:00");
 const batch = (messages: { at: number; text: string }[]): ReflectionBatch => ({
@@ -382,6 +382,179 @@ test("nightly reflection records a failure after both attempts fail", async (t) 
 	assert.doesNotMatch(reflection.lastErrorSummary ?? "", /internal\/secret/);
 });
 
+test("undoing or forgetting an inference blocks it on the next night", async (t) => {
+	const dir = await temp(t);
+	const store = new MemoryStore(dir);
+	t.after(() => store.close());
+	const evidence = batch([
+		{ at: early - 120_000, text: "这几个月周末都在晨跑" },
+		{ at: early - 60_000, text: "每次晨跑后整天精神都很好" },
+	]);
+	const zombie = "我可能习惯周末晨跑";
+	const variant = "我可能习惯周末清晨跑步";
+	const additions =
+		(texts: string[], record: string[]): Plan =>
+		(_prompt, results) => {
+			if (results.length > 0) {
+				record.push(...results);
+				return fauxAssistantMessage("done");
+			}
+			return fauxAssistantMessage(
+				texts.map((text) =>
+					fauxToolCall(reflectionToolName, {
+						operation: { kind: "add" },
+						text,
+						basis: { messages: [1, 2], entries: [] },
+					}),
+				),
+			);
+		};
+	const run = (texts: string[], record: string[], capture: Capture) =>
+		createReflectionExecutor({
+			dataDir: dir,
+			memory: () => store,
+			models: () => undefined,
+			timeZone: "Asia/Shanghai",
+			now: () => early,
+			retryDelayMs: 1,
+			openSession: fakeSession(dir, additions(texts, record), capture),
+		});
+
+	// Night one writes the inference the user rejects with undo.
+	assert.deepEqual(await run([zombie], [], { prompts: [] })(evidence), { added: 1, updated: 0 });
+	let snapshot = store.snapshot();
+	const infer = snapshot.changes.find(({ kind }) => kind === "infer");
+	assert(infer);
+	assert.deepEqual(store.undo(snapshot.version, infer.revision), { kind: "saved" });
+	assert(store.rejectedInferences().some(({ text }) => text === zombie.toLowerCase()));
+
+	// Night two: the rejected text is refused, a near variant still lands.
+	const receipts: string[] = [];
+	const capture: Capture = { prompts: [] };
+	assert.deepEqual(await run([zombie, variant], receipts, capture)(evidence), { added: 1, updated: 0 });
+	assert.match(receipts.join("\n"), /"code":"rejected"/);
+	assert.match(capture.instructions ?? "", /周末晨跑/);
+	assert.match(store.markdown(), /周末清晨跑步/);
+	assert.doesNotMatch(store.markdown(), /- 我可能习惯周末晨跑/);
+
+	// Forgetting an inference blocks it the same way.
+	snapshot = store.snapshot();
+	const kept = snapshot.entries.find(({ text }) => text === variant);
+	assert(kept);
+	assert.deepEqual(store.forget(snapshot.version, kept.id, null), { kind: "saved" });
+	assert(store.rejectedInferences().some(({ text }) => text === variant.toLowerCase()));
+	const forgetReceipts: string[] = [];
+	const fresh = "我可能习惯周末早点出门";
+	// Forgetting moves the evidence boundary, so only newer messages can be cited from then on.
+	const afterForgetAt = Date.now() + 60_000;
+	const afterForgetBatch = batch([
+		{ at: afterForgetAt, text: "这周末又去跑步了" },
+		{ at: afterForgetAt + 60_000, text: "跑完之后状态很好" },
+	]);
+	const afterForget = await run([variant, fresh], forgetReceipts, { prompts: [] })(afterForgetBatch);
+	assert.deepEqual(afterForget, { added: 1, updated: 0 });
+	assert.match(forgetReceipts.join("\n"), /"code":"rejected"/);
+	assert.match(store.markdown(), /早点出门/);
+
+	// Undoing a statement is unrelated to the rejection list.
+	store.apply({ kind: "add" }, "statement", "我用纸笔写周计划", { kind: "requested" }, "主会话");
+	snapshot = store.snapshot();
+	const remember = snapshot.changes.find(({ kind }) => kind === "remember");
+	assert(remember);
+	const before = store.rejectedInferences().length;
+	assert.deepEqual(store.undo(snapshot.version, remember.revision), { kind: "saved" });
+	assert.equal(store.rejectedInferences().length, before);
+});
+
+test("the rejected list keeps the newest fifty and drops records older than thirty days", async (t) => {
+	const dir = await temp(t);
+	const store = new MemoryStore(dir);
+	t.after(() => store.close());
+	const now = Date.now();
+	for (let index = 0; index < 60; index++) {
+		store.rejectInference(`被否决的推测 ${index}`, now - (60 - index) * 1000);
+	}
+	const kept = store.rejectedInferences();
+	assert.equal(kept.length, 50);
+	assert.equal(kept[0]?.excerpt, "被否决的推测 59");
+	assert.equal(
+		kept.some(({ text }) => text === "被否决的推测 9"),
+		false,
+	);
+	store.rejectInference("三十一天前的旧推测", now - 31 * 24 * 60 * 60 * 1000);
+	assert.equal(
+		store.rejectedInferences().some(({ excerpt }) => excerpt === "三十一天前的旧推测"),
+		false,
+	);
+	// Case, surrounding space and repeated whitespace do not hide the same text.
+	store.rejectInference("  Hello   World  ");
+	assert(store.rejectedInferences().some(({ text }) => text === "hello world"));
+	assert.equal(
+		store.applyInference(
+			{ kind: "add" },
+			" hello   WORLD ",
+			{ kind: "automatic", messages: [now - 60_000, now - 30_000], entries: [] },
+			"夜间复盘",
+		),
+		"rejected",
+	);
+	assert.equal(
+		store.applyInference(
+			{ kind: "add" },
+			"hello world",
+			{ kind: "automatic", messages: [now - 60_000, now - 30_000], entries: [] },
+			"夜间复盘",
+		),
+		"rejected",
+	);
+});
+
+test("rejected inferences stay inside their own account and survive a restart", async (t) => {
+	const firstDir = await temp(t);
+	const secondDir = await temp(t);
+	const first = new MemoryStore(firstDir);
+	const second = new MemoryStore(secondDir);
+	t.after(() => second.close());
+	first.rejectInference("我可能习惯周末晨跑");
+	first.setReflectionEnabled(false);
+	assert.deepEqual(second.rejectedInferences(), []);
+	const capture: Capture = { prompts: [] };
+	const plan: Plan = (_prompt, results) =>
+		results.length === 0
+			? fauxAssistantMessage(
+					fauxToolCall(reflectionToolName, {
+						operation: { kind: "add" },
+						text: "我可能习惯周末晨跑",
+						basis: { messages: [1, 2], entries: [] },
+					}),
+				)
+			: fauxAssistantMessage("done");
+	const execute = createReflectionExecutor({
+		dataDir: secondDir,
+		memory: () => second,
+		models: () => undefined,
+		timeZone: "Asia/Shanghai",
+		now: () => early,
+		retryDelayMs: 1,
+		openSession: fakeSession(secondDir, plan, capture),
+	});
+	assert.deepEqual(
+		await execute(
+			batch([
+				{ at: early - 120_000, text: "周末又去跑步了" },
+				{ at: early - 60_000, text: "连续几个周末都在晨跑" },
+			]),
+		),
+		{ added: 1, updated: 0 },
+	);
+	assert.equal(capture.instructions, undefined);
+	first.close();
+	const reopened = new MemoryStore(firstDir);
+	t.after(() => reopened.close());
+	assert.equal(reopened.reflection().enabled, false);
+	assert.equal(reopened.rejectedInferences()[0]?.excerpt, "我可能习惯周末晨跑");
+});
+
 function fakeSession(dataDir: string, plan: Plan, capture: Capture) {
 	return async (manager: SessionManager, options: Parameters<typeof openPiSession>[1]) => {
 		const faux = fauxProvider({ tokensPerSecond: 0 });
@@ -393,6 +566,7 @@ function fakeSession(dataDir: string, plan: Plan, capture: Capture) {
 		});
 		runtime.registerNativeProvider(faux.provider);
 		capture.tools = options?.tools;
+		capture.instructions = options?.instructions;
 		faux.appendResponses(
 			Array.from({ length: 16 }, () => ({ messages }: { messages: Message[] }) => {
 				const userIndex = messages.findLastIndex((message) => message.role === "user");

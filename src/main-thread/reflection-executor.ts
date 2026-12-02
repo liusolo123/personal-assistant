@@ -1,7 +1,7 @@
 // Executes one nightly reflection batch in an isolated context and records failures (ADR 0041).
 import { join } from "node:path";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
-import { reflectionWindow } from "./memory-reflection.ts";
+import { type RejectedInference, reflectionWindow } from "./memory-reflection.ts";
 import type { MemoryStore, MemoryTarget } from "./memory-store.ts";
 import type { ModelPolicyManager } from "./model-policy.ts";
 import { openPiSession } from "./pi-session.ts";
@@ -104,6 +104,7 @@ async function runOnce(
 			modelSelection: models ? undefined : process.env.ASSISTANT_MODEL,
 			customTools: [tool],
 			tools: [tool.name],
+			instructions: rejectionInstructions(memory.rejectedInferences()),
 		},
 	);
 	session.setAutoCompactionEnabled(false);
@@ -163,6 +164,13 @@ ${messages || "（本轮没有可引用的原文）"}
 ${JSON.stringify(entries)}
 
 ${markdown}`;
+}
+
+function rejectionInstructions(rejected: readonly RejectedInference[]): string | undefined {
+	if (!rejected.length) return undefined;
+	return `用户已撤销或忘记以下推测，本次复盘不得再次生成语义相同或正文相同的推测：\n${rejected
+		.map(({ excerpt }) => `- ${excerpt}`)
+		.join("\n")}`;
 }
 
 function toMinutes(time: string): number {

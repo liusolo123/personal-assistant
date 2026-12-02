@@ -57,6 +57,7 @@ const receipts = {
 	insufficient_evidence: "证据不足，未写入。每条推测至少需要两处独立证据（不同用户消息或已有用户陈述）。",
 	needs_review: "长期记忆需要整理，已暂停新增推测。",
 	not_inference: "只能新增或更新推测，用户陈述不可修改，未写入。",
+	rejected: "这条推测已被用户撤销或忘记，不能再次生成，未写入。",
 	quota_exhausted: `本次复盘最多新增 ${nightlyAddedLimit} 条推测，已到上限，未写入。`,
 	not_seen: "没有找到本次请求中提供的消息或条目编号，未写入。",
 	unavailable: "复盘上下文不可用，未写入。",
