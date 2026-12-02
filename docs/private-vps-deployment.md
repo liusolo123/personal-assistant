@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261129-android-panel-01`（2026-11-29 复核） |
+| 当前发布 | `/opt/personal-assistant/releases/20261202-nightly-reflection-01`（2026-12-02 发布） |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -614,3 +614,18 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 发布包经 `npm ci --omit=dev --ignore-scripts` 安装，`current` 原子切换后依次启动两个账号服务与入口服务。上线后 3 个服务均为 `active` 且按各自非 root 账号运行，近 3 分钟无 warning 及以上日志，VPS 可用内存约 590 MiB、未使用 Swap。本机 `primary` 与 `lxy` 的 `/api/main`、`/api/memory`、`/api/tasks`、`/api/models`、`/api/persona` 均返回 `200`，`/api/tasks/nonexistent/runs` 返回 `404`（路由存在），`public /login` 返回 `200`，`public /api/client/v1/session` 返回 `401`；公网 `/`、`/goals`、`/tasks`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/memory`、`/api/tasks`、`/api/models`、`/api/persona`、`/api/client/v1/session` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
 - Release APK `1.0.0+11`（`versionCode 11`）已生成于 `clients/android/build/app/outputs/flutter-apk/app-release.apk`（61.6 MB，`sha256 a1f68055…b7180d46e`），签名证书为 `CN=Personal Assistant`（SHA-256 `432047cc…02b2d6d9`）。打包后经数据线覆盖安装到小米 13（`2211133C`，`versionCode 10 → 11`），安装后冷启动正常且无崩溃日志。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261129-persona-01` 后重启，不覆盖用户数据目录；服务端代码与上一版一致，回退只影响发布记录。客户端回退需重新安装 `1.0.0+10` 或更早 APK。
+
+## 51. M3.5 阶段③ 夜间复盘与长期记忆昼夜分工上线
+
+- 2026-12-02（北京时间）发布 `/opt/personal-assistant/releases/20261202-nightly-reflection-01`，上一版 `/opt/personal-assistant/releases/20261129-android-panel-01` 保留。依据 [ADR 0041](adr/0041-nightly-reflection-and-memory-split.md) 与 `.scratch/nightly-reflection/spec.md`，上线阶段③的后台任务模块 5，共五个工单：
+  - **昼夜分工（01）**：[memory-tool.ts](../src/main-thread/memory-tool.ts) 的对话工具只接受 `statement`；[memory-store.ts](../src/main-thread/memory-store.ts) 在白天写入入口硬拒绝推测（`day_inference`），陈述新增/更正、确认推测转正与显式忘记保持不变。
+  - **开关与状态（02）**：[memory-reflection.ts](../src/main-thread/memory-reflection.ts) 在 `memory.db` 新增单行 `memory_reflection`（默认开启、游标、最近运行日期/时间/结果/条数/脱敏错误）；`GET /api/memory` 增加 `reflection`，新增 `PUT /api/memory/reflection`；`/memory` 页面顶部增加启停开关与运行状态条，设备令牌路径自动透传。
+  - **调度与采集（03）**：[reflection-runner.ts](../src/main-thread/reflection-runner.ts) 按服务端时区每日 `03:30` 检查、`07:30` 前补跑一次；[reflection-collector.ts](../src/main-thread/reflection-collector.ts) 只读采集主会话、活跃与已归档旁聊中晚于忘记界线、近 14 天、最多 200 条用户原文（单条截断 500 字），跳过附件、网页正文与助理回复；开关关闭、无新消息或达到整理阈值时静默跳过并记录状态。
+  - **执行与护栏（04）**：[reflection-executor.ts](../src/main-thread/reflection-executor.ts) 在一次性内存上下文中用账号默认模型执行，只挂载 [reflection-tool.ts](../src/main-thread/reflection-tool.ts) 的 `write_reflection_inference`；推测需两处独立证据且不得引用推测，单晚最多新增 5 条，单次超时 3 分钟，失败在窗口内退避 5 分钟重试一次，最终失败只写脱敏状态，不写聊天或通知。
+  - **防僵尸复活（05）**：撤销推测类变更或忘记推测条目时写入 `memory_rejected_inference`（规范化正文、摘要、时间），保留最近 50 条、清理超过 30 天；复盘系统提示词注入只读禁区，写入时再按规范化正文硬拒绝（`rejected`）。
+  - 未修改依赖、systemd 单元、Nginx、登录、模型策略或语音配置；`memory.db` 在首次启动时从 `user_version 3` 迁移到 `4`，只新增表，不改既有记忆条目、变更流水与撤销记录。
+- 本地 `npm run format`、`npm run build:web` 与 `npm run check`（173 个文件零警告、前后端 `tsc` 零错误）通过；全量除 `realtime-voice` 外 242 项 0 失败（30 项浏览器用例未设 `CHROMIUM_BIN` 时跳过），`realtime-voice` 单独 6 项通过，`memory.test.ts` 在 Chromium 下 23 项通过；新增 `reflection-executor` 11 项与 `nightly-reflection` 5 项覆盖调度、采集、推断写入、护栏、重试、失败静默与防复活。
+- 切换前与停服后均确认 `assistant`（12 个会话）与 `lxy`（4 个会话）全部队列空闲（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/nightly-reflection-20261202T074621Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 发布包经 `npm ci --omit=dev --ignore-scripts` 安装，`current` 原子切换后依次启动两个账号服务与入口服务。上线后 3 个服务均为 `active` 且按各自非 root 账号运行，无 warning 及以上日志，VPS 可用内存约 514 MiB、未使用 Swap。两账号 `memory.db` 的 `PRAGMA user_version` 均为 `4` 且存在 `memory_rejected_inference` 表；`GET /api/memory` 均返回 `200`，`reflection` 为默认开启、尚未运行（`lastStatus: null`），长期记忆条目完整（`assistant` 13 条、`lxy` 2 条）；`/api/tasks` 不包含夜间复盘。公网 `/`、`/goals`、`/tasks`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/memory`、`/api/tasks`、`/api/models`、`/api/persona`、`/api/client/v1/session` 与 `/pi/auth.json` 均返回 `401`；首页引用新版 `index-DqqfbdQO.js`。未向生产会话写入测试消息。
+- 当日晚间处于刷新后的 `03:30–07:30` 窗口外，调度器不会补跑；首次夜间复盘将在下一个 `03:30` 触发，状态可在 `/memory` 页与 `GET /api/memory` 查看。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261129-android-panel-01` 后重启，不覆盖用户数据目录；旧版忽略新增表与 `reflection` 字段。若回退前已产生夜间推测，需要放弃时从上述备份还原对应账号的 `MEMORY.md` 与 `memory.db`，不要与其他批次状态混配。
