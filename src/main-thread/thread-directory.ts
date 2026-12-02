@@ -24,6 +24,7 @@ import { openPiSession } from "./pi-session.ts";
 import { ProactiveRunner, type ProactiveRunnerOptions } from "./proactive-runner.ts";
 import { type ProactiveNotification, ProactiveStore } from "./proactive-store.ts";
 import { scheduledJobsTool } from "./proactive-tool.ts";
+import { ReflectionRunner, type ReflectionRunnerOptions } from "./reflection-runner.ts";
 import { ReplySlots } from "./reply-slots.ts";
 import { hasPendingRequests } from "./request-store.ts";
 import { webSearchTools } from "./search-tool.ts";
@@ -61,6 +62,11 @@ type Options = {
 		agentTimeoutMs?: number;
 		retryDelaysMs?: readonly number[];
 		runAgent?: ProactiveRunnerOptions["runAgent"];
+		disableAutoStart?: boolean;
+	};
+	reflection?: {
+		tickIntervalMs?: number;
+		execute?: ReflectionRunnerOptions["execute"];
 		disableAutoStart?: boolean;
 	};
 	openSession?: (
@@ -102,6 +108,7 @@ export class ThreadDirectory {
 	#onboarding: Promise<void> | undefined;
 	#proactive: ProactiveStore;
 	#proactiveRunner: ProactiveRunner;
+	#reflectionRunner: ReflectionRunner;
 	#closing = false;
 
 	private constructor(options: Options) {
@@ -156,6 +163,14 @@ export class ThreadDirectory {
 			retryDelaysMs: options.proactive?.retryDelaysMs,
 			runAgent: options.proactive?.runAgent,
 		});
+		this.#reflectionRunner = new ReflectionRunner({
+			dataDir: this.#dataDir,
+			memory: () => this.memory,
+			timeZone: options.timeZone ?? "Asia/Shanghai",
+			now: options.now,
+			tickIntervalMs: options.reflection?.tickIntervalMs,
+			execute: options.reflection?.execute,
+		});
 	}
 
 	static async open(options: Options): Promise<ThreadDirectory> {
@@ -188,12 +203,14 @@ export class ThreadDirectory {
 	resume(): void {
 		for (const worker of this.#workers.values()) void worker.then((thread) => thread.resume());
 		if (!this.#options.proactive?.disableAutoStart) this.#proactiveRunner.start();
+		if (!this.#options.reflection?.disableAutoStart) this.#reflectionRunner.start();
 	}
 
 	async close(): Promise<void> {
 		this.#closing = true;
 		clearInterval(this.#evictTimer);
 		await this.#proactiveRunner.close();
+		await this.#reflectionRunner.close();
 		await Promise.all([
 			...[...this.#workers]
 				.filter(([id]) => id !== "main")
@@ -228,6 +245,10 @@ export class ThreadDirectory {
 
 	get proactiveRunner(): ProactiveRunner | undefined {
 		return this.#closing ? undefined : this.#proactiveRunner;
+	}
+
+	get reflectionRunner(): ReflectionRunner | undefined {
+		return this.#closing ? undefined : this.#reflectionRunner;
 	}
 
 	subscribeToTasks(listener: () => void): () => void {

@@ -7,6 +7,7 @@ export type ReflectionStatus =
 	| "skipped_needs_review"
 	| "skipped_disabled"
 	| "failed";
+export type ReflectionSkipStatus = Exclude<ReflectionStatus, "succeeded" | "failed">;
 
 export const reflectionWindow = { start: "03:30", end: "07:30" } as const;
 
@@ -61,6 +62,47 @@ export class MemoryReflection {
 
 	setEnabled(enabled: boolean): ReflectionState {
 		this.#db.prepare("UPDATE memory_reflection SET enabled = ? WHERE id = 1").run(enabled ? 1 : 0);
+		return this.state();
+	}
+
+	/** The newest user message the last successful reflection covered. */
+	lastReflectedMessageAt(): number | null {
+		const row = this.#db
+			.prepare("SELECT last_reflected_message_at AS at FROM memory_reflection WHERE id = 1")
+			.get() as { at: number | null };
+		return row.at;
+	}
+
+	/** The local calendar day of the last recorded run, successful or skipped. */
+	lastRunDate(): string | null {
+		const row = this.#db.prepare("SELECT last_run_date AS date FROM memory_reflection WHERE id = 1").get() as {
+			date: string | null;
+		};
+		return row.date;
+	}
+
+	recordSkipped(status: ReflectionSkipStatus, at: number, date: string): ReflectionState {
+		this.#db
+			.prepare(
+				`UPDATE memory_reflection
+				SET last_run_date = ?, last_run_at = ?, last_status = ?,
+					last_added_count = 0, last_updated_count = 0, last_error_summary = NULL
+				WHERE id = 1`,
+			)
+			.run(date, at, status);
+		return this.state();
+	}
+
+	recordSucceeded(at: number, date: string, reflectedAt: number, added: number, updated: number): ReflectionState {
+		this.#db
+			.prepare(
+				`UPDATE memory_reflection
+				SET last_run_date = ?, last_run_at = ?, last_status = 'succeeded',
+					last_added_count = ?, last_updated_count = ?, last_error_summary = NULL,
+					last_reflected_message_at = ?
+				WHERE id = 1`,
+			)
+			.run(date, at, added, updated, reflectedAt);
 		return this.state();
 	}
 

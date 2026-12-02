@@ -25,7 +25,7 @@ import {
 	sectionedMemory,
 } from "./memory-markdown.ts";
 import { memoryPrompt, memoryReviewBytes } from "./memory-prompt.ts";
-import { MemoryReflection, type ReflectionState } from "./memory-reflection.ts";
+import { MemoryReflection, type ReflectionSkipStatus, type ReflectionState } from "./memory-reflection.ts";
 
 type Outcome = { kind: "saved" | "unchanged" | "conflict" | "credential" | "invalid" | "unavailable" | "unsectioned" };
 type Item = { raw: string; kind: MemoryKind };
@@ -108,6 +108,22 @@ export class MemoryStore {
 
 	setReflectionEnabled(enabled: boolean): ReflectionState {
 		return this.#reflection.setEnabled(enabled);
+	}
+
+	reflectionCursor(): number | null {
+		return this.#reflection.lastReflectedMessageAt();
+	}
+
+	reflectionLastRunDate(): string | null {
+		return this.#reflection.lastRunDate();
+	}
+
+	recordReflectionSkipped(status: ReflectionSkipStatus, at: number, date: string): ReflectionState {
+		return this.#reflection.recordSkipped(status, at, date);
+	}
+
+	recordReflectionSucceeded(at: number, date: string, reflectedAt: number, added: number, updated: number) {
+		return this.#reflection.recordSucceeded(at, date, reflectedAt, added, updated);
 	}
 
 	modelView() {
