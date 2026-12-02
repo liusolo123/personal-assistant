@@ -57,6 +57,25 @@ export type MemoryWrite =
 	| "insufficient_evidence"
 	| "needs_review"
 	| "day_inference";
+// Nightly reflection may only place inferences; its receipts are separate from the chat tool's.
+export type InferenceBasis = {
+	kind: "automatic";
+	messages: readonly number[];
+	entries: readonly MemoryTarget[];
+};
+export type InferenceWrite =
+	| "saved"
+	| "unchanged"
+	| "conflict"
+	| "old_evidence"
+	| "credential"
+	| "invalid"
+	| "ambiguous"
+	| "existing_inference"
+	| "inference_evidence"
+	| "insufficient_evidence"
+	| "needs_review"
+	| "not_inference";
 const initial = sectionedMemory("", "");
 
 export class MemoryStore {
@@ -126,6 +145,10 @@ export class MemoryStore {
 		return this.#reflection.recordSucceeded(at, date, reflectedAt, added, updated);
 	}
 
+	recordReflectionFailed(at: number, date: string, errorSummary: string): ReflectionState {
+		return this.#reflection.recordFailed(at, date, errorSummary);
+	}
+
 	modelView() {
 		const markdown = this.markdown();
 		const versions = this.#ledger.entryVersions();
@@ -172,6 +195,45 @@ export class MemoryStore {
 				? "remember"
 				: "learn";
 		return this.#write(current, entries, { text, kind }, previous, source, change) ? "saved" : "invalid";
+	}
+
+	/** Places one nightly inference after checking that its evidence, target and budget allow it (ADR 0041). */
+	applyInference(operation: MemoryOperation, text: string, basis: InferenceBasis, source: string): InferenceWrite {
+		const current = this.markdown();
+		const entries = memoryEntries(current);
+		const versions = this.#ledger.entryVersions();
+		const find = (target: MemoryTarget) =>
+			entries.find((entry) => entry.id === target.id && entryVersion(current, entry, versions) === target.version);
+		const previous = operation.kind === "update" ? find(operation) : undefined;
+		if (operation.kind === "update" && !previous) return "conflict";
+		// Reflection never touches what the user stated or confirmed.
+		if (previous && previous.kind !== "inference") return "not_inference";
+		const cited = basis.entries.map(find);
+		if (cited.some((entry) => !entry)) return "conflict";
+		if (cited.some((entry) => entry?.kind !== "statement")) return "inference_evidence";
+		const forgottenAt = this.#ledger.state().forgottenAt ?? -Infinity;
+		if (basis.messages.some((at) => at <= forgottenAt)) return "old_evidence";
+		if (containsMemoryCredential(text)) return "credential";
+		if (previous && entries.some((entry) => entry.id !== previous.id && entry.text === previous.text))
+			return "ambiguous";
+		const same = previous ? [previous] : entries.filter((entry) => entry.text === text);
+		if (same.some((entry) => entry.text === text && entry.kind === "inference")) return "unchanged";
+		if (!previous && same.length) return "existing_inference";
+		// Two independent pieces of evidence: different user messages or already-stated facts.
+		const messages = new Set(basis.messages).size;
+		const statements = new Set(cited.map((entry) => entry?.id)).size;
+		if (messages + statements < 2) return "insufficient_evidence";
+		if (!previous && Buffer.byteLength(memoryPrompt(current)) >= memoryReviewBytes) return "needs_review";
+		return this.#write(
+			current,
+			entries,
+			{ text, kind: "inference" },
+			previous,
+			source,
+			previous ? "correct" : "infer",
+		)
+			? "saved"
+			: "invalid";
 	}
 
 	snapshot() {

@@ -24,6 +24,7 @@ import { openPiSession } from "./pi-session.ts";
 import { ProactiveRunner, type ProactiveRunnerOptions } from "./proactive-runner.ts";
 import { type ProactiveNotification, ProactiveStore } from "./proactive-store.ts";
 import { scheduledJobsTool } from "./proactive-tool.ts";
+import { createReflectionExecutor } from "./reflection-executor.ts";
 import { ReflectionRunner, type ReflectionRunnerOptions } from "./reflection-runner.ts";
 import { ReplySlots } from "./reply-slots.ts";
 import { hasPendingRequests } from "./request-store.ts";
@@ -169,7 +170,15 @@ export class ThreadDirectory {
 			timeZone: options.timeZone ?? "Asia/Shanghai",
 			now: options.now,
 			tickIntervalMs: options.reflection?.tickIntervalMs,
-			execute: options.reflection?.execute,
+			execute:
+				options.reflection?.execute ??
+				createReflectionExecutor({
+					dataDir: this.#dataDir,
+					memory: () => this.memory,
+					models: () => this.models,
+					timeZone: options.timeZone ?? "Asia/Shanghai",
+					now: options.now,
+				}),
 		});
 	}
 
@@ -203,7 +212,8 @@ export class ThreadDirectory {
 	resume(): void {
 		for (const worker of this.#workers.values()) void worker.then((thread) => thread.resume());
 		if (!this.#options.proactive?.disableAutoStart) this.#proactiveRunner.start();
-		if (!this.#options.reflection?.disableAutoStart) this.#reflectionRunner.start();
+		// Reflection needs the account default model; session doubles without one drive it explicitly in tests.
+		if (!this.#options.reflection?.disableAutoStart && this.#models) this.#reflectionRunner.start();
 	}
 
 	async close(): Promise<void> {

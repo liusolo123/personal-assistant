@@ -106,6 +106,18 @@ export class MemoryReflection {
 		return this.state();
 	}
 
+	recordFailed(at: number, date: string, errorSummary: string): ReflectionState {
+		this.#db
+			.prepare(
+				`UPDATE memory_reflection
+				SET last_run_date = ?, last_run_at = ?, last_status = 'failed',
+					last_added_count = 0, last_updated_count = 0, last_error_summary = ?
+				WHERE id = 1`,
+			)
+			.run(date, at, errorSummary);
+		return this.state();
+	}
+
 	#migrate(): void {
 		const { user_version: version } = this.#db.prepare("PRAGMA user_version").get() as { user_version: number };
 		if (version >= 3) return;
