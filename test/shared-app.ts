@@ -28,6 +28,7 @@ export type SharedAppOptions = {
 	personaInitialized?: Partial<Record<"assistant" | "lxy", boolean>>;
 	/** Defaults to true; tests that inject `openSession` turn it off so no model policy blocks sending. */
 	enableModelPolicy?: boolean;
+	githubApiBaseUrl?: string;
 	openSession?: (username: "assistant" | "lxy", dataDir: string) => OpenSession | undefined;
 };
 
@@ -102,6 +103,7 @@ export async function startSharedApp(t: TestContext, options: SharedAppOptions =
 			dataDir,
 			enableModelPolicy: options.enableModelPolicy ?? true,
 			modelSelection,
+			...(options.githubApiBaseUrl ? { githubApiBaseUrl: options.githubApiBaseUrl } : {}),
 			...(openSession ? { openSession } : {}),
 			onFatal: (error) => assert.fail(String(error)),
 		});
@@ -127,6 +129,7 @@ export async function startSharedApp(t: TestContext, options: SharedAppOptions =
 
 	return {
 		url,
+		root,
 		request,
 		login,
 		async session(username: string, password: string) {
@@ -149,6 +152,27 @@ export async function startSharedApp(t: TestContext, options: SharedAppOptions =
 					}
 					const targetPath = init.rawPath ?? `${prefix}${path}`;
 					return request(targetPath, { ...init, headers });
+				},
+			};
+		},
+		async loginDevice(username: string, password: string, deviceName: string, platform: string) {
+			const response = await request("/api/client/login", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ username, password, deviceName, platform }),
+			});
+			assert.equal(response.status, 201);
+			const device = (await response.json()) as {
+				token: string;
+				username: string;
+				device: { id: string; deviceName: string; platform: string };
+			};
+			return {
+				...device,
+				request: (path: string, init: RequestInit = {}) => {
+					const headers = new Headers(init.headers);
+					headers.set("authorization", `Bearer ${device.token}`);
+					return request(path, { ...init, headers });
 				},
 			};
 		},

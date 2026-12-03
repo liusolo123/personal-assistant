@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SearchClient } from "./anysearch.ts";
 import { fetchUrlTool } from "./fetch-url.ts";
+import { GitHubAccess } from "./github-access.ts";
 import { GoalStore } from "./goal-store.ts";
 import { goalTools } from "./goal-tool.ts";
 import { localHistory } from "./history.ts";
@@ -52,6 +53,7 @@ type Options = {
 	enableModelPolicy?: boolean;
 	modelSelection?: string;
 	search?: SearchClient;
+	githubApiBaseUrl?: string;
 	timeZone?: string;
 	now?: () => number;
 	idleTimeoutMs?: number;
@@ -106,6 +108,7 @@ export class ThreadDirectory {
 	#goals: GoalStore | undefined;
 	#models: ModelPolicyManager | undefined;
 	#persona: PersonaStore;
+	#github: GitHubAccess;
 	#onboarding: Promise<void> | undefined;
 	#proactive: ProactiveStore;
 	#proactiveRunner: ProactiveRunner;
@@ -146,6 +149,7 @@ export class ThreadDirectory {
 		const interval = Math.max(50, Math.min(this.#idleTimeoutMs, 60_000));
 		this.#evictTimer = setInterval(() => this.#evict(), interval).unref();
 		this.#persona = new PersonaStore(this.#dataDir, options.now);
+		this.#github = new GitHubAccess(this.#dataDir, { apiBaseUrl: options.githubApiBaseUrl, now: options.now });
 		this.#proactive = new ProactiveStore(this.#dataDir, options.timeZone ?? "Asia/Shanghai", options.now);
 		this.#proactiveRunner = new ProactiveRunner({
 			dataDir: this.#dataDir,
@@ -287,6 +291,10 @@ export class ThreadDirectory {
 
 	get persona(): PersonaStore | undefined {
 		return this.#closing ? undefined : this.#persona;
+	}
+
+	get github(): GitHubAccess | undefined {
+		return this.#closing ? undefined : this.#github;
 	}
 
 	subscribeToPersona(listener: () => void): () => void {

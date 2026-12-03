@@ -51,7 +51,7 @@ These files still exist and run, but they describe the old prototype, not the cu
 
 ## Production Redlines
 
-- Never commit or log `pi/auth.json`, `pi/models.json`, `admin.db`, `model-policy.json`, `/etc/personal-assistant/*.env`, or `web-auth.db`.
+- Never commit or log `pi/auth.json`, `pi/models.json`, `pi/github.json`, `admin.db`, `model-policy.json`, `/etc/personal-assistant/*.env`, or `web-auth.db`.
 - Follow the release SOP in `docs/private-vps-deployment.md`: confirm both account queues idle, stop services, re-check, back up both accounts and verify `sha256`, atomically swap `/opt/personal-assistant/current`, start services, verify liveness and an anonymous `401`. Do not send test messages in production sessions.
 - The workspace holds uncommitted work from concurrent sessions. Never run `git checkout .`, `git reset --hard`, or `git clean -fd`.
 

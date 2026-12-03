@@ -129,7 +129,7 @@ sudo journalctl -u personal-assistant.service -f
 
 若日志报告 `main thread session file is missing` 或 `session identity does not match`，先停止服务，确认数据路径并找同批备份，不删除队列来强制生成空会话。修好后若触发过启动频率限制，先 `sudo systemctl reset-failed personal-assistant.service` 再启动。只读历史正常但新请求显示失败时，先检查所选供应商的认证和 VPS 出站连接；不要输出凭据文件。
 
-**一致备份：** `main-queue.db` 记录请求与会话身份，`main.jsonl` 记录对话。`threads.db`、`threads/`、`MEMORY.md`、`memory.db` 和保存共享目标及训练记录的 `goals.db` 都属于同一份状态。例如，若队列和对话复制时间不同，队列可能标记完成，但备份中的对话没有对应回复。等所有会话的回复和队列处理完，停服务后把状态目录一次打包；保留可能存在的 SQLite 辅助文件。未聊过的会话可以没有 `main.jsonl`，还未保存记忆时可以没有 `MEMORY.md`。整个 `pi/` 不进这份备份，模型配置和凭据用独立的受控渠道管理。
+**一致备份：** `main-queue.db` 记录请求与会话身份，`main.jsonl` 记录对话。`threads.db`、`threads/`、`MEMORY.md`、`memory.db` 和保存共享目标及训练记录的 `goals.db` 都属于同一份状态。例如，若队列和对话复制时间不同，队列可能标记完成，但备份中的对话没有对应回复。等所有会话的回复和队列处理完，停服务后把状态目录一次打包；保留可能存在的 SQLite 辅助文件。未聊过的会话可以没有 `main.jsonl`，还未保存记忆时可以没有 `MEMORY.md`。整个 `pi/` 不进这份备份，模型配置和凭据（含 `pi/auth.json`、`pi/models.json` 与 `pi/github.json`）用独立的受控渠道管理。
 
 ```sh
 backup="/var/backups/personal-assistant/main-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
@@ -142,7 +142,7 @@ sudo systemctl start personal-assistant.service
 
 ## 5. 实机验收
 
-1. 在 VPS 验证开机启用、非 root 进程和回环监听。用浏览器网络面板确认页面、历史和 SSE 都来自私有地址，响应不含模型凭据；`/pi/auth.json` 和 `/pi/models.json` 返回 `404`。不导出带正文的网络日志。
+1. 在 VPS 验证开机启用、非 root 进程和回环监听。用浏览器网络面板确认页面、历史和 SSE 都来自私有地址，响应不含模型凭据；`/pi/auth.json`、`/pi/models.json` 和 `/pi/github.json` 返回 `404`。不导出带正文的网络日志。
 2. 用手机蜂窝网络，关闭 Tailscale 后确认私有地址打不开，并从非 tailnet 网络确认 VPS 公网地址没有暴露助理的 4173 或 HTTPS 服务。重新启用 Tailscale，确认私有地址可用。
 3. Mac 关机，在手机上发送一条验收消息，看到真实模型回复分段显示并完成。等回复结束后，从独立终端、VPS 控制台或手机 SSH 重启服务；手机重新打开同一地址，确认验收消息及回复仍在原主会话，且没有重复消息。
 4. 在工单 03 记录日期、系统和 Node 版本、进程及端口检查、非私有网络访问结果、真实模型流式和重启结果。不记录主机凭据或聊天正文。未做实机检查不得结单。

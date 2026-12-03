@@ -2,6 +2,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { selectAttachments } from "./attachment-context.ts";
 import { attachmentName, fileLimit, matchesFormat, mimeTypes } from "./attachment-formats.ts";
+import type { GitHubError } from "./github-client.ts";
 import {
 	isActivity,
 	isRunRule,
@@ -143,6 +144,10 @@ async function route(
 	}
 	if (directory && /^\/api\/persona(?:[/?]|$)/.test(url)) {
 		await managePersona(directory, new URL(`http://localhost${url}`), request, response);
+		return;
+	}
+	if (directory && /^\/api\/github(?:[/?]|$)/.test(url)) {
+		await manageGitHub(directory, new URL(`http://localhost${url}`), request, response);
 		return;
 	}
 	if (
@@ -970,6 +975,90 @@ async function managePersona(
 				: "这份角色设定草案已失效，不能再确认。",
 		latest: outcome.snapshot,
 	});
+}
+
+async function manageGitHub(
+	directory: ThreadDirectory,
+	url: URL,
+	request: IncomingMessage,
+	response: ServerResponse,
+): Promise<void> {
+	const github = directory.github;
+	if (!github) return json(response, 503, { error: "GitHub 代码仓暂时不可用。" });
+	if (url.pathname === "/api/github") {
+		if (request.method === "GET") {
+			json(response, 200, github.status());
+			return;
+		}
+		if (request.method === "DELETE") {
+			json(response, 200, github.clear());
+			return;
+		}
+		if (request.method !== "PUT") {
+			json(response, 405, { error: "不支持此 GitHub 凭据操作。" });
+			return;
+		}
+		const body = await readBody(request, response);
+		if (body === undefined) return;
+		if (
+			!body ||
+			typeof body !== "object" ||
+			Array.isArray(body) ||
+			!("token" in body) ||
+			typeof body.token !== "string"
+		) {
+			json(response, 400, { error: "请填写 GitHub 访问令牌。" });
+			return;
+		}
+		const outcome = await github.save(body.token);
+		if (!outcome.ok) {
+			json(response, githubErrorStatus(outcome.error), {
+				code: outcome.error.code,
+				error: outcome.error.message,
+			});
+			return;
+		}
+		json(response, 200, {
+			configured: outcome.status.configured,
+			updatedAt: outcome.status.updatedAt,
+			tokenExpiresAt: outcome.tokenExpiresAt,
+			repositories: outcome.repositories,
+		});
+		return;
+	}
+	if (url.pathname === "/api/github/test") {
+		if (request.method !== "POST") {
+			json(response, 405, { error: "不支持此 GitHub 连接测试操作。" });
+			return;
+		}
+		const outcome = await github.test();
+		if (outcome.ok) {
+			json(response, 200, {
+				ok: true,
+				checkedAt: outcome.checkedAt,
+				tokenExpiresAt: outcome.tokenExpiresAt,
+				repositories: outcome.repositories,
+				error: null,
+			});
+			return;
+		}
+		json(response, githubErrorStatus(outcome.error), {
+			ok: false,
+			checkedAt: outcome.checkedAt,
+			tokenExpiresAt: null,
+			repositories: [],
+			error: { code: outcome.error.code, message: outcome.error.message },
+		});
+		return;
+	}
+	json(response, 404, { error: "GitHub 操作不存在。" });
+}
+
+function githubErrorStatus(error: GitHubError): number {
+	if (error.code === "invalid_request") return 400;
+	if (error.code === "invalid_token") return 401;
+	if (error.code === "not_configured") return 409;
+	return 502;
 }
 
 async function manageMemory(
