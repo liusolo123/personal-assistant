@@ -6,6 +6,15 @@ export type GitHubRepository = {
 	updatedAt: number | null;
 };
 
+export type GitHubRepositoryInfo = { fullName: string; defaultBranch: string; private: boolean };
+
+export type GitHubCommit = { sha: string; message: string; committedAt: number | null };
+
+export type GitHubEntryType = "file" | "dir" | "symlink" | "submodule";
+export type GitHubEntry = { name: string; path: string; type: GitHubEntryType; size: number | null };
+
+export type GitHubFile = { path: string; size: number; text: string };
+
 export type GitHubErrorCode =
 	| "invalid_token"
 	| "forbidden"
@@ -16,18 +25,25 @@ export type GitHubErrorCode =
 	| "network"
 	| "server"
 	| "invalid_response"
-	| "not_configured";
+	| "not_configured"
+	| "stopped"
+	| "not_a_directory"
+	| "not_a_file"
+	| "binary_file"
+	| "file_too_large";
 
 export type GitHubError = { code: GitHubErrorCode; message: string; status: number | null };
 
-export type GitHubRepositoriesResult =
-	| { ok: true; repositories: GitHubRepository[]; tokenExpiresAt: number | null }
-	| { ok: false; error: GitHubError };
+export type GitHubResult<T> = { ok: true; value: T; tokenExpiresAt: number | null } | { ok: false; error: GitHubError };
+
+export type GitHubRepositoriesResult = GitHubResult<GitHubRepository[]>;
 
 type RawResponse = { ok: true; body: unknown; tokenExpiresAt: number | null } | { ok: false; error: GitHubError };
 
 const requestTimeoutMs = 15_000;
 const repositoryLimit = 100;
+const bodyLimit = 2 * 1024 * 1024;
+const fileLimit = 1_000_000;
 const defaultBaseUrl = "https://api.github.com";
 
 export class GitHubClient {
@@ -37,16 +53,143 @@ export class GitHubClient {
 		this.#baseUrl = (options.apiBaseUrl ?? defaultBaseUrl).replace(/\/+$/, "");
 	}
 
-	async listRepositories(token: string): Promise<GitHubRepositoriesResult> {
-		const response = await this.#get(token, `/user/repos?per_page=${repositoryLimit}&sort=updated&direction=desc`);
+	async listRepositories(token: string, signal?: AbortSignal): Promise<GitHubRepositoriesResult> {
+		const response = await this.#get(
+			token,
+			`/user/repos?per_page=${repositoryLimit}&sort=updated&direction=desc`,
+			signal,
+		);
 		if (!response.ok) return response;
 		const repositories = parseRepositories(response.body);
 		if (!repositories) return { ok: false, error: invalidResponse() };
-		return { ok: true, repositories, tokenExpiresAt: response.tokenExpiresAt };
+		return { ok: true, value: repositories, tokenExpiresAt: response.tokenExpiresAt };
 	}
 
-	async #get(token: string, path: string): Promise<RawResponse> {
+	async getRepository(
+		token: string,
+		fullName: string,
+		signal?: AbortSignal,
+	): Promise<GitHubResult<GitHubRepositoryInfo>> {
+		const response = await this.#get(token, `/repos/${repositoryPath(fullName)}`, signal);
+		if (!response.ok) return response;
+		const body = response.body;
+		if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: invalidResponse() };
+		const value = body as Record<string, unknown>;
+		const canonical = typeof value.full_name === "string" ? value.full_name : "";
+		const defaultBranch = typeof value.default_branch === "string" ? value.default_branch.trim() : "";
+		if (canonical.toLowerCase() !== fullName.toLowerCase() || !defaultBranch)
+			return { ok: false, error: invalidResponse() };
+		return {
+			ok: true,
+			value: { fullName: canonical, defaultBranch, private: value.private === true },
+			tokenExpiresAt: response.tokenExpiresAt,
+		};
+	}
+
+	async resolveCommit(
+		token: string,
+		fullName: string,
+		ref: string,
+		signal?: AbortSignal,
+	): Promise<GitHubResult<GitHubCommit>> {
+		const path = `/repos/${repositoryPath(fullName)}/commits?sha=${encodeURIComponent(ref)}&per_page=1`;
+		const response = await this.#get(token, path, signal);
+		if (!response.ok) return response;
+		if (!Array.isArray(response.body) || !response.body.length) {
+			return { ok: false, error: failure("not_found", "在 GitHub 上找不到指定的分支或提交。") };
+		}
+		const value = response.body[0];
+		if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: invalidResponse() };
+		const record = value as Record<string, unknown>;
+		const sha = typeof record.sha === "string" && /^[0-9a-f]{40}$/.test(record.sha) ? record.sha : "";
+		if (!sha) return { ok: false, error: invalidResponse() };
+		const commit =
+			record.commit && typeof record.commit === "object" ? (record.commit as Record<string, unknown>) : {};
+		const rawMessage = typeof commit.message === "string" ? commit.message : "";
+		const author =
+			commit.author && typeof commit.author === "object" ? (commit.author as Record<string, unknown>) : {};
+		const committedAt = typeof author.date === "string" ? Date.parse(author.date) : Number.NaN;
+		return {
+			ok: true,
+			value: {
+				sha,
+				message: rawMessage.split("\n", 1)[0].trim().slice(0, 200).toWellFormed(),
+				committedAt: Number.isFinite(committedAt) ? committedAt : null,
+			},
+			tokenExpiresAt: response.tokenExpiresAt,
+		};
+	}
+
+	async listDirectory(
+		token: string,
+		fullName: string,
+		path: string,
+		ref: string,
+		signal?: AbortSignal,
+	): Promise<GitHubResult<GitHubEntry[]>> {
+		const response = await this.#get(token, contentsPath(fullName, path, ref), signal);
+		if (!response.ok) return response;
+		if (!Array.isArray(response.body)) {
+			if (isRecord(response.body) && response.body.type === "file") {
+				return { ok: false, error: failure("not_a_directory", "该路径是一个文件，请改用 github_read_file。") };
+			}
+			return { ok: false, error: invalidResponse() };
+		}
+		const entries: GitHubEntry[] = [];
+		for (const item of response.body) {
+			const entry = parseEntry(item);
+			if (entry) entries.push(entry);
+		}
+		return { ok: true, value: entries, tokenExpiresAt: response.tokenExpiresAt };
+	}
+
+	async readFile(
+		token: string,
+		fullName: string,
+		path: string,
+		ref: string,
+		signal?: AbortSignal,
+	): Promise<GitHubResult<GitHubFile>> {
+		const response = await this.#get(token, contentsPath(fullName, path, ref), signal);
+		if (!response.ok) return response;
+		if (Array.isArray(response.body)) {
+			return { ok: false, error: failure("not_a_file", "该路径是一个目录，请改用 github_list_files。") };
+		}
+		if (!isRecord(response.body) || response.body.type !== "file") {
+			return { ok: false, error: failure("not_a_file", "该路径不是普通文本文件，无法按文件读取。") };
+		}
+		const value = response.body;
+		const size = typeof value.size === "number" && Number.isFinite(value.size) ? value.size : 0;
+		if (size > fileLimit) {
+			return { ok: false, error: failure("file_too_large", "文件超过 1 MB，GitHub 内容接口无法完整读取。") };
+		}
+		if (value.encoding !== "base64" || typeof value.content !== "string") {
+			return { ok: false, error: failure("file_too_large", "文件超过 1 MB，GitHub 内容接口无法完整读取。") };
+		}
+		const bytes = Buffer.from(value.content.replace(/\s+/g, ""), "base64");
+		let text: string;
+		try {
+			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		} catch {
+			return { ok: false, error: failure("binary_file", "该文件包含二进制内容，无法按文本读取。") };
+		}
+		if (text.includes("\0")) {
+			return { ok: false, error: failure("binary_file", "该文件包含二进制内容，无法按文本读取。") };
+		}
+		return {
+			ok: true,
+			value: {
+				path: typeof value.path === "string" ? value.path : path,
+				size,
+				text,
+			},
+			tokenExpiresAt: response.tokenExpiresAt,
+		};
+	}
+
+	async #get(token: string, path: string, signal?: AbortSignal): Promise<RawResponse> {
 		const timeout = AbortSignal.timeout(requestTimeoutMs);
+		const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
 		let response: Response;
 		try {
 			response = await fetch(`${this.#baseUrl}${path}`, {
@@ -57,10 +200,10 @@ export class GitHubClient {
 					"user-agent": "clio-personal-assistant",
 				},
 				redirect: "error",
-				signal: timeout,
+				signal: abort,
 			});
 		} catch {
-			return { ok: false, error: requestFailure(timeout) };
+			return { ok: false, error: requestFailure(signal, timeout) };
 		}
 		const tokenExpiresAt = parseExpiration(response.headers.get("github-authentication-token-expiration"));
 		if (!response.ok) {
@@ -69,15 +212,14 @@ export class GitHubClient {
 			await response.body?.cancel();
 			return { ok: false, error: upstreamFailure(response.status, rateLimited) };
 		}
-		try {
-			return { ok: true, body: await response.json(), tokenExpiresAt };
-		} catch {
-			return { ok: false, error: invalidResponse() };
-		}
+		const body = await readJson(response);
+		if (body === undefined) return { ok: false, error: invalidResponse() };
+		return { ok: true, body, tokenExpiresAt };
 	}
 }
 
-function requestFailure(timeout: AbortSignal): GitHubError {
+function requestFailure(signal: AbortSignal | undefined, timeout: AbortSignal): GitHubError {
+	if (signal?.aborted) return { code: "stopped", message: "本轮请求已停止。", status: null };
 	return timeout.aborted
 		? { code: "timeout", message: "连接 GitHub 超时，请检查网络后重试。", status: null }
 		: { code: "network", message: "无法连接 GitHub，请检查网络后重试。", status: null };
@@ -85,7 +227,11 @@ function requestFailure(timeout: AbortSignal): GitHubError {
 
 function upstreamFailure(status: number, rateLimited: boolean): GitHubError {
 	if (status === 401) {
-		return { code: "invalid_token", message: "GitHub 访问令牌无效或已过期，请重新生成并保存。", status };
+		return {
+			code: "invalid_token",
+			message: "GitHub 访问令牌无效或已过期，请在 Android 设置页检查或更新 PAT。",
+			status,
+		};
 	}
 	if (rateLimited || status === 429) {
 		return { code: "rate_limited", message: "GitHub 接口触发速率限制，请稍后再试。", status };
@@ -93,7 +239,8 @@ function upstreamFailure(status: number, rateLimited: boolean): GitHubError {
 	if (status === 403) {
 		return {
 			code: "forbidden",
-			message: "GitHub 拒绝访问，请确认令牌权限包含 Contents: Read-only 与 Metadata: Read-only。",
+			message:
+				"GitHub 拒绝访问，请确认令牌权限包含 Contents: Read-only 与 Metadata: Read-only，或在 Android 设置页更换 PAT。",
 			status,
 		};
 	}
@@ -113,21 +260,24 @@ function invalidResponse(status: number | null = null): GitHubError {
 	return { code: "invalid_response", message: "GitHub 返回的数据格式不正确。", status };
 }
 
+function failure(code: GitHubErrorCode, message: string): GitHubError {
+	return { code, message, status: null };
+}
+
 function parseRepositories(body: unknown): GitHubRepository[] | undefined {
 	if (!Array.isArray(body)) return;
 	const repositories: GitHubRepository[] = [];
 	for (const entry of body) {
-		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-		const value = entry as Record<string, unknown>;
-		const fullName = typeof value.full_name === "string" ? value.full_name.trim() : "";
+		if (!isRecord(entry)) continue;
+		const fullName = typeof entry.full_name === "string" ? entry.full_name.trim() : "";
 		if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(fullName)) continue;
-		const defaultBranch = typeof value.default_branch === "string" ? value.default_branch.trim() : "";
+		const defaultBranch = typeof entry.default_branch === "string" ? entry.default_branch.trim() : "";
 		if (!defaultBranch) continue;
-		const updatedAt = typeof value.updated_at === "string" ? Date.parse(value.updated_at) : Number.NaN;
+		const updatedAt = typeof entry.updated_at === "string" ? Date.parse(entry.updated_at) : Number.NaN;
 		repositories.push({
 			fullName,
 			defaultBranch,
-			private: value.private === true,
+			private: entry.private === true,
 			updatedAt: Number.isFinite(updatedAt) ? updatedAt : null,
 		});
 		if (repositories.length === repositoryLimit) break;
@@ -135,9 +285,68 @@ function parseRepositories(body: unknown): GitHubRepository[] | undefined {
 	return repositories;
 }
 
+function parseEntry(value: unknown): GitHubEntry | undefined {
+	if (!isRecord(value)) return;
+	const name = typeof value.name === "string" ? value.name.trim() : "";
+	const path = typeof value.path === "string" ? value.path.trim() : "";
+	const type = value.type;
+	if (
+		!name ||
+		!path ||
+		(type !== "file" && type !== "dir" && type !== "symlink" && type !== "submodule") ||
+		/[\p{Cc}\p{Cs}]/u.test(name + path)
+	) {
+		return;
+	}
+	const size = typeof value.size === "number" && Number.isFinite(value.size) ? value.size : null;
+	return { name, path, type, size };
+}
+
+function repositoryPath(fullName: string): string {
+	const [owner, repo] = fullName.split("/");
+	return `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+}
+
+function contentsPath(fullName: string, path: string, ref: string): string {
+	const suffix = path
+		.split("/")
+		.filter(Boolean)
+		.map((segment) => encodeURIComponent(segment))
+		.join("/");
+	return `/repos/${repositoryPath(fullName)}/contents${suffix ? `/${suffix}` : ""}?ref=${encodeURIComponent(ref)}`;
+}
+
+async function readJson(response: Response): Promise<unknown> {
+	const reader = response.body?.getReader();
+	if (!reader) return;
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	try {
+		for (;;) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			size += chunk.value.byteLength;
+			if (size > bodyLimit) {
+				await reader.cancel();
+				return;
+			}
+			chunks.push(chunk.value);
+		}
+		return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+	} catch {
+		return;
+	} finally {
+		reader.releaseLock();
+	}
+}
+
 function parseExpiration(value: string | null): number | null {
 	if (!value) return null;
 	// GitHub returns "YYYY-MM-DD HH:MM:SS UTC" for fine-grained tokens; ISO timestamps also parse.
 	const parsed = Date.parse(value.replace(/\s+UTC$/i, "Z").replace(" ", "T"));
 	return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

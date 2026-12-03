@@ -7,6 +7,7 @@ import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-age
 import type { SearchClient } from "./anysearch.ts";
 import { fetchUrlTool } from "./fetch-url.ts";
 import { GitHubAccess } from "./github-access.ts";
+import { githubToolkit } from "./github-tool.ts";
 import { GoalStore } from "./goal-store.ts";
 import { goalTools } from "./goal-tool.ts";
 import { localHistory } from "./history.ts";
@@ -84,6 +85,7 @@ type Options = {
 		scheduledJobs: ReturnType<typeof scheduledJobsTool> | undefined,
 		persona: ReturnType<typeof personaContext>,
 		personaDraft: ReturnType<typeof personaDraftTool>,
+		github: ReturnType<typeof githubToolkit>,
 	) => Promise<AgentSession>;
 };
 
@@ -504,6 +506,7 @@ export class ThreadDirectory {
 					streamIdleTimeoutMs: this.#options.streamIdleTimeoutMs,
 					onFatal: this.#options.onFatal,
 					agentDir,
+					github: this.#github,
 					clearHistory: history.clear,
 					onActivity: id === "main" ? undefined : () => this.#onActivity(id),
 					onStatusChange: (touch) => {
@@ -602,6 +605,7 @@ export class ThreadDirectory {
 							typst: this.#options.typst,
 						});
 						const scheduledJobs = scheduledJobsTool(this.#proactive, () => worker?.activeInput);
+						const github = githubToolkit(() => worker?.githubAccess);
 						if (this.#options.openSession)
 							return this.#options.openSession(
 								manager,
@@ -615,6 +619,7 @@ export class ThreadDirectory {
 								scheduledJobs,
 								persona,
 								personaDraft,
+								github,
 							);
 						const workspace = workspaceDir ? workspaceTools(workspaceDir, () => worker?.workspaceAccess) : [];
 						const fetch =
@@ -631,6 +636,7 @@ export class ThreadDirectory {
 							...search,
 							output,
 							personaDraft,
+							...github.tools,
 							...(fetch ? [fetch] : []),
 						];
 						const resolved = this.#models?.resolveSelection(null, null);
@@ -642,7 +648,13 @@ export class ThreadDirectory {
 							modelSelection: this.#models ? undefined : process.env.ASSISTANT_MODEL,
 							customTools,
 							tools: customTools.map(({ name }) => name),
-							extensions: [history.extension, memory.extension, goals.extension, persona.extension],
+							extensions: [
+								history.extension,
+								memory.extension,
+								goals.extension,
+								persona.extension,
+								github.extension,
+							],
 						});
 					},
 				});

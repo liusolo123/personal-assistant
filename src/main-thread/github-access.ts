@@ -16,18 +16,22 @@ export type GitHubTestResult =
 	| { ok: false; checkedAt: number; error: GitHubError };
 
 export class GitHubAccess {
+	readonly client: GitHubClient;
 	readonly #store: GitHubStore;
-	readonly #client: GitHubClient;
 	readonly #now: () => number;
 
 	constructor(dataDir: string, options: { apiBaseUrl?: string; now?: () => number } = {}) {
 		this.#store = new GitHubStore(dataDir, options.now);
-		this.#client = new GitHubClient({ apiBaseUrl: options.apiBaseUrl });
+		this.client = new GitHubClient({ apiBaseUrl: options.apiBaseUrl });
 		this.#now = options.now ?? Date.now;
 	}
 
 	status(): GitHubStatus {
 		return this.#store.status();
+	}
+
+	token(): string | undefined {
+		return this.#store.token();
 	}
 
 	async save(rawToken: string): Promise<GitHubSaveResult> {
@@ -38,13 +42,13 @@ export class GitHubAccess {
 				error: { code: "invalid_request", message: "请填写有效的 GitHub 访问令牌。", status: 400 },
 			};
 		}
-		const connection = await this.#client.listRepositories(token);
+		const connection = await this.client.listRepositories(token);
 		if (!connection.ok) return connection;
 		return {
 			ok: true,
 			status: this.#store.save(token),
 			tokenExpiresAt: connection.tokenExpiresAt,
-			repositories: connection.repositories,
+			repositories: connection.value,
 		};
 	}
 
@@ -59,13 +63,13 @@ export class GitHubAccess {
 				error: { code: "not_configured", message: "尚未配置 GitHub 访问令牌。", status: null },
 			};
 		}
-		const connection: GitHubRepositoriesResult = await this.#client.listRepositories(token);
+		const connection: GitHubRepositoriesResult = await this.client.listRepositories(token);
 		if (!connection.ok) return { ok: false, checkedAt, error: connection.error };
 		return {
 			ok: true,
 			checkedAt,
 			tokenExpiresAt: connection.tokenExpiresAt,
-			repositories: connection.repositories,
+			repositories: connection.value,
 		};
 	}
 

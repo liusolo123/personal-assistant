@@ -8,6 +8,8 @@ import { type AgentSession, type SessionEntry, SessionManager } from "@earendil-
 import type { SearchClient } from "./anysearch.ts";
 import { projectAttachments, selectAttachments } from "./attachment-context.ts";
 import type { Attachment } from "./attachment-formats.ts";
+import type { GitHubAccess } from "./github-access.ts";
+import { type GitHubTurnAccess, githubToolNames } from "./github-tool.ts";
 import { excerpts, historyAnswer } from "./history.ts";
 import { type MemoryAccess, memoryEvidenceKey } from "./memory-context.ts";
 import {
@@ -82,6 +84,7 @@ type ActiveRequest = {
 	readonly requestAbort: AbortController;
 	timedOut?: boolean;
 	search?: { readonly grant: () => boolean; access: SearchAccess | undefined };
+	github?: GitHubTurnAccess;
 	attachmentTask?: boolean;
 	recordFromAttachment?: ActiveRequest["goalInput"];
 	workspace?: WorkspaceAccess;
@@ -115,6 +118,7 @@ export type ThreadOptions = {
 	workspaceEnabled?: boolean;
 	searchEnabled?: boolean;
 	search?: SearchClient;
+	github?: GitHubAccess;
 	modelPolicy?: ModelPolicyManager;
 	streamIdleTimeoutMs?: number;
 };
@@ -418,6 +422,12 @@ export class MainThread {
 		return active?.phase === "prompting" ? active.search?.access : undefined;
 	}
 
+	get githubAccess(): GitHubTurnAccess | undefined {
+		const active = this.#active;
+		if (active?.phase !== "prompting" || active.session !== this.#session) return undefined;
+		return active.github;
+	}
+
 	get outputAccess(): OutputAccess | undefined {
 		const active = this.#active;
 		if (active?.phase !== "prompting") return undefined;
@@ -703,7 +713,19 @@ export class MainThread {
 				access: searchAccess(row.text, searchGrant, active.requestAbort.signal),
 			};
 		}
+		const githubToken = this.#options.github?.token();
+		if (githubToken && this.#options.github) {
+			active.github = {
+				token: githubToken,
+				client: this.#options.github.client,
+				signal: active.requestAbort.signal,
+				repositories: new Map(),
+				pins: new Map(),
+				calls: 0,
+			};
+		}
 		this.#active = active;
+		this.#syncGitHubTools(githubToken !== undefined);
 		const running = { ...row, status: "running" } satisfies RequestRow;
 		this.#publish({ type: "request", data: this.#visible(running) });
 		this.#options.onStatusChange?.(false);
@@ -1111,6 +1133,19 @@ export class MainThread {
 					if (active.phase === "prompting" && active.search) {
 						active.search.access = searchAccess(insertion.text, active.search.grant, active.requestAbort.signal);
 					}
+					const githubToken = this.#options.github?.token();
+					active.github =
+						githubToken && this.#options.github
+							? {
+									token: githubToken,
+									client: this.#options.github.client,
+									signal: active.requestAbort.signal,
+									repositories: new Map(),
+									pins: new Map(),
+									calls: 0,
+								}
+							: undefined;
+					if (active.session === this.#session) this.#syncGitHubTools(githubToken !== undefined);
 				}
 				queueMicrotask(publishTurn);
 				return;
@@ -1188,6 +1223,18 @@ export class MainThread {
 	#publish(event: MainEvent): void {
 		for (const listener of this.#listeners) listener(event);
 	}
+
+	/** Keeps GitHub tools declared only while the account has a token; inactive tools never reach the model. */
+	#syncGitHubTools(enabled: boolean): void {
+		const { getActiveToolNames, setActiveToolsByName } = this.#session;
+		// Injected test sessions can implement only the subset the worker needs.
+		if (typeof getActiveToolNames !== "function" || typeof setActiveToolsByName !== "function") return;
+		const current = getActiveToolNames.call(this.#session);
+		const next = current.filter((name) => !githubToolNames.some((tool) => tool === name));
+		if (enabled) next.push(...githubToolNames);
+		if (next.length === current.length && next.every((name, index) => name === current[index])) return;
+		setActiveToolsByName.call(this.#session, next);
+	}
 }
 
 function toolActivityLabel(toolName: string): string {
@@ -1216,6 +1263,14 @@ function toolActivityLabel(toolName: string): string {
 			return "正在查阅历史记录";
 		case "export_file":
 			return "正在生成文件";
+		case "github_list_repos":
+			return "正在列出 GitHub 仓库";
+		case "github_get_repo_status":
+			return "正在查询 GitHub 仓库状态";
+		case "github_list_files":
+			return "正在浏览 GitHub 仓库";
+		case "github_read_file":
+			return "正在读取 GitHub 文件";
 		case "manage_scheduled_jobs":
 			return "正在管理定时任务";
 		default:
