@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../routes/assistant_panel_page.dart';
 import '../routes/chat_page.dart';
+import '../routes/github_page.dart';
 import '../routes/image_preview_page.dart';
 import '../routes/login_page.dart';
 import '../routes/memory_doc_page.dart';
@@ -71,6 +72,12 @@ GoRouter createRouter(AuthState authState) {
       GoRoute(
         path: '/settings',
         builder: (context, state) => const SettingsPage(),
+      ),
+      GoRoute(
+        path: '/github',
+        pageBuilder: (context, state) {
+          return _slidePage(state, const GitHubPage());
+        },
       ),
       GoRoute(
         path: '/panel/:threadId',

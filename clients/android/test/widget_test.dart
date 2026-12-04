@@ -390,6 +390,8 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.byKey(const Key('dnd_switch')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('dnd_switch')));
       await tester.pumpAndSettle();
       expect(settingsState.dndEnabled, isTrue);
@@ -399,6 +401,7 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.text('MacBook Pro'));
       await tester.pumpAndSettle();
       expect(find.text('MacBook Pro'), findsOneWidget);
 

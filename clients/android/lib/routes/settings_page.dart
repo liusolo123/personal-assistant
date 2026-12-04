@@ -34,6 +34,8 @@ class _SettingsPageState extends State<SettingsPage>
   bool _archivedExpanded = false;
   bool _loggingOut = false;
   bool _syncingAlarms = false;
+  bool? _githubConfigured;
+  bool _githubStatusChecked = false;
   PermissionStatus _permissions = const PermissionStatus();
 
   @override
@@ -44,7 +46,31 @@ class _SettingsPageState extends State<SettingsPage>
       if (!mounted) return;
       _loadDevices();
       _refreshPermissions();
+      _loadGitHubStatus();
     });
+  }
+
+  Future<void> _loadGitHubStatus() async {
+    try {
+      final status = await context.read<AuthState>().api.getGitHubStatus();
+      if (!mounted) return;
+      setState(() {
+        _githubConfigured = status.configured;
+        _githubStatusChecked = true;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _githubConfigured = null;
+        _githubStatusChecked = true;
+      });
+    }
+  }
+
+  Future<void> _openGitHub() async {
+    await context.push('/github');
+    if (!mounted) return;
+    await _loadGitHubStatus();
   }
 
   @override
@@ -272,7 +298,11 @@ class _SettingsPageState extends State<SettingsPage>
           RefreshIndicator(
             edgeOffset: safeTop + 68,
             onRefresh: () async {
-              await Future.wait([_loadDevices(), _refreshPermissions()]);
+              await Future.wait([
+                _loadDevices(),
+                _refreshPermissions(),
+                _loadGitHubStatus(),
+              ]);
             },
             child: ListView(
               padding: EdgeInsets.fromLTRB(16, safeTop + 72, 16, 48),
@@ -295,6 +325,33 @@ class _SettingsPageState extends State<SettingsPage>
                     ),
                     trailing: Icon(Icons.chevron_right, color: p.muted),
                     onTap: () => context.push('/persona'),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Card(
+                  child: ListTile(
+                    key: const Key('settings_github_entry'),
+                    leading: Icon(Icons.code, color: p.focus),
+                    title: Text(
+                      'GitHub 代码仓',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      !_githubStatusChecked
+                          ? '正在检查连接状态…'
+                          : _githubConfigured == null
+                              ? '点击管理 GitHub 只读访问令牌'
+                              : _githubConfigured!
+                                  ? '已连接，可管理只读访问令牌'
+                                  : '未配置，点击添加只读访问令牌',
+                      style: TextStyle(color: p.muted, fontSize: 12.5),
+                    ),
+                    trailing: Icon(Icons.chevron_right, color: p.muted),
+                    onTap: () => unawaited(_openGitHub()),
                   ),
                 ),
                 const SizedBox(height: 14),

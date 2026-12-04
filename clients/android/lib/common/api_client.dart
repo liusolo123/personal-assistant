@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../models/auth_session.dart';
 import '../models/chat_models.dart';
 import '../models/device_info.dart';
+import '../models/github_models.dart';
 import '../models/memory_models.dart';
 import '../models/persona_models.dart';
 import '../models/task_models.dart';
@@ -281,6 +282,78 @@ class ApiClient {
     final token = _tokenProvider();
     if (token == null || token.isEmpty) return const {};
     return {'Authorization': 'Bearer $token'};
+  }
+
+  Future<GitHubStatus> getGitHubStatus() async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/api/client/v1/github',
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的 GitHub 状态。');
+      }
+      return GitHubStatus.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<GitHubSnapshot> saveGitHubToken(String token) async {
+    try {
+      final response = await _dio.put<Map<String, dynamic>>(
+        '/api/client/v1/github',
+        data: {'token': token},
+        options: Options(
+          contentType: Headers.jsonContentType,
+          extra: const {'skipUnauthorizedCallback': true},
+        ),
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的 GitHub 状态。');
+      }
+      return GitHubSnapshot.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<GitHubConnection> testGitHub() async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/client/v1/github/test',
+        options: Options(
+          contentType: Headers.jsonContentType,
+          extra: const {'skipUnauthorizedCallback': true},
+        ),
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的 GitHub 连接结果。');
+      }
+      return GitHubConnection.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<GitHubStatus> clearGitHubToken() async {
+    try {
+      final response = await _dio.delete<Map<String, dynamic>>(
+        '/api/client/v1/github',
+        options: Options(
+          extra: const {'skipUnauthorizedCallback': true},
+        ),
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException(message: '服务端返回了空的 GitHub 状态。');
+      }
+      return GitHubStatus.fromJson(data);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
   }
 
   Future<List<ThreadRow>> listThreads() async {
@@ -699,8 +772,14 @@ class ApiClient {
     Map<String, String>? fieldErrors;
     Map<String, dynamic>? payload;
     if (data is Map) {
-      if (data['error'] is String) {
-        serverMessage = (data['error'] as String).trim();
+      final rawError = data['error'];
+      if (rawError is String) {
+        serverMessage = rawError.trim();
+      } else if (rawError is Map) {
+        final nestedMessage = rawError['message'];
+        if (nestedMessage is String) serverMessage = nestedMessage.trim();
+        final nestedCode = rawError['code'];
+        if (nestedCode is String) errorCode = nestedCode;
       }
       if (data['code'] is String) {
         errorCode = data['code'] as String;
