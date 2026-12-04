@@ -13,7 +13,7 @@
 | 服务 | `assistant-web.service`、`personal-assistant.service`、`personal-assistant-lxy.service`，各用独立系统账号 |
 | Node | `/opt/personal-assistant/node/bin/node` |
 | 发布链接 | `/opt/personal-assistant/current` |
-| 当前发布 | `/opt/personal-assistant/releases/20261202-nightly-reflection-01`（2026-12-02 发布） |
+| 当前发布 | `/opt/personal-assistant/releases/20261204-github-repository-access-02`（2026-12-04 发布） |
 | 数据目录 | `/var/lib/personal-assistant` 与 `/var/lib/personal-assistant-lxy`；入口认证库另存于 `/var/lib/assistant-web` |
 | Nginx 站点 | `/etc/nginx/sites-enabled/chat-liusolo` → `/etc/nginx/sites-available/personal-assistant-shared` |
 
@@ -629,3 +629,14 @@ bash /opt/personal-assistant/current/deploy/set-lxy-access.sh enable
 - 发布包经 `npm ci --omit=dev --ignore-scripts` 安装，`current` 原子切换后依次启动两个账号服务与入口服务。上线后 3 个服务均为 `active` 且按各自非 root 账号运行，无 warning 及以上日志，VPS 可用内存约 514 MiB、未使用 Swap。两账号 `memory.db` 的 `PRAGMA user_version` 均为 `4` 且存在 `memory_rejected_inference` 表；`GET /api/memory` 均返回 `200`，`reflection` 为默认开启、尚未运行（`lastStatus: null`），长期记忆条目完整（`assistant` 13 条、`lxy` 2 条）；`/api/tasks` 不包含夜间复盘。公网 `/`、`/goals`、`/tasks`、`/memory`、`/admin` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/memory`、`/api/tasks`、`/api/models`、`/api/persona`、`/api/client/v1/session` 与 `/pi/auth.json` 均返回 `401`；首页引用新版 `index-DqqfbdQO.js`。未向生产会话写入测试消息。
 - 当日晚间处于刷新后的 `03:30–07:30` 窗口外，调度器不会补跑；首次夜间复盘将在下一个 `03:30` 触发，状态可在 `/memory` 页与 `GET /api/memory` 查看。
 - 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261129-android-panel-01` 后重启，不覆盖用户数据目录；旧版忽略新增表与 `reflection` 字段。若回退前已产生夜间推测，需要放弃时从上述备份还原对应账号的 `MEMORY.md` 与 `memory.db`，不要与其他批次状态混配。
+
+## 52. 账号级 GitHub 代码仓只读接入上线
+
+- 2026-12-04（北京时间）发布 `/opt/personal-assistant/releases/20261204-github-repository-access-02`，上一版 `/opt/personal-assistant/releases/20261202-nightly-reflection-01` 保留。依据 [ADR 0042](adr/0042-lightweight-github-repository-access.md) 与 `.scratch/github-repository-access/spec.md`，完成四个 GitHub 工单（服务端凭据、仓库浏览、代码搜索/提交历史/diff、Android 管理页），对应提交 `797f625`、`d0ca5e3`、`1d44317`、`b32f0ec`。
+- **服务端**：新增 [github-store.ts](../src/main-thread/github-store.ts)、[github-client.ts](../src/main-thread/github-client.ts)、[github-access.ts](../src/main-thread/github-access.ts)、[github-tool.ts](../src/main-thread/github-tool.ts)；[http.ts](../src/main-thread/http.ts) 提供 `GET/PUT/DELETE /api/github` 与 `POST /api/github/test`，经共享入口自动透传为 `/api/client/v1/github*`；[thread-directory.ts](../src/main-thread/thread-directory.ts) 与 [main-thread.ts](../src/main-thread/main-thread.ts) 按账号 PAT 动态挂载 7 个只读工具并注入提示词段落。凭据写入 `<dataDir>/pi/github.json`（`0600`），缺失或损坏回退为未配置；不向定时任务、`/workspace` 或长期记忆写入仓库内容。支持按轮锁定 commit、单轮 12 次预算、单次 32 KB 截断、二进制/路径穿越拒绝与 15 秒超时。
+- **Android**：客户端 `1.0.0+12` 在设置页新增「GitHub 代码仓」入口与独立管理页，支持掩码保存/更换 PAT、测试连接与刷新仓库列表、展示 Token 过期时间、内联错误与二次确认清除；界面不回显 Token。Widget 测试覆盖完整流程。
+- 本地验证：`npm run check`（179 个文件零警告、前后端 `tsc` 零错误）与 `npm test` **229 通过、0 失败、30 跳过**（跳过项为未设置 `CHROMIUM_BIN` 的浏览器测试）；Android `flutter analyze` 无问题、`flutter test` **33/33** 通过。Release APK 为 `clients/android/build/app/outputs/flutter-apk/app-release.apk`，版本 `1.0.0+12`，大小 61,653,607 字节，`sha256 901c35b7…76a2d88`；本次未执行实机安装。
+- 切换前与停服后均确认 `assistant`（11 个队列）与 `lxy`（3 个队列）全部为空（`busy = 0`）；停服一致备份位于 `/var/backups/personal-assistant/github-repository-access-20261204T095421Z/`（含 `assistant-data.tar.gz`、`lxy-data.tar.gz`、`previous-release` 与已校验的 `state.sha256`，排除 `pi/` 与 `web-auth.db*`）。
+- 首个发布 `20261204-github-repository-access-01` 的发布包只带 `web/main-chat/dist`，遗漏 `login.html`、`login.css` 与 `web-session.js`，切换后 `/login` 返回 `503`。随即用完整 `web/main-chat` 重新打包为 `-02` 并切换；后续打包按 [部署命令](#1-准备发布内容) 使用整个 `web/main-chat`。`-01` 不作为回退目标。
+- `-02` 发布包经 `npm ci --omit=dev --ignore-scripts` 安装，`current` 原子切换后依次启动两个账号服务与入口服务。上线后 3 个服务均为 `active` 且按各自非 root 账号运行，近 5 分钟无 warning 及以上日志，VPS 可用内存约 539 MiB、未使用 Swap。本机 `primary /api/main`、`lxy /api/main` 返回 `200`，两账号 `GET /api/github` 返回 `{"configured":false,"updatedAt":null}`；公网 `/` 返回 `303`，`/login` 返回 `200`，匿名 `/api/main`、`/api/client/v1/session`、`/api/github` 与 `/pi/auth.json` 均返回 `401`。未向生产会话写入测试消息。
+- 如需回退，等两账号队列均空闲，停止 3 个服务，将 `current` 指回 `/opt/personal-assistant/releases/20261202-nightly-reflection-01` 后重启，不覆盖用户数据目录；本版无数据迁移，旧版不读取 `pi/github.json`。

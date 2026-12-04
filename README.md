@@ -1,12 +1,13 @@
 # 个人助理（服务端）
 
-> **当前设计基线：官方 Pi + 回退后本轮明确确认的设计。** 旧规格、架构图、视觉稿及原型已经废弃，不是需求，也不要求兼容。文本主会话已通过安卓实机验收。工单 04 的旁聊功能已部署到 VPS，待安卓实机验收。
+> **当前设计基线：官方 Pi + 回退后本轮明确确认的设计。** 旧规格、架构图、视觉稿及原型已经废弃，不是需求，也不要求兼容。M1–M4 已上线生产；账号级 GitHub 代码仓只读接入的服务端与 Web API 已部署到 VPS，Android 客户端 `1.0.0+12` 已构建，待实机安装验收。
 
 ## 当前设计入口
 
-- [已确认的设计决策](docs/adr/)：目标、追踪项、主会话与旁聊。
+- [已确认的设计决策](docs/adr/)：目标、追踪项、主会话与旁聊、GitHub 代码仓只读接入。
 - [术语表](docs/GLOSSARY.md)：本轮术语。
 - [主会话与旁聊实现设计稿](.scratch/conversation-threads/spec.md)：工程方案，待评审。
+- [GitHub 代码仓只读接入规格](.scratch/github-repository-access/spec.md)与[工单](.scratch/github-repository-access/issues/)。
 - [首版交付规格](.scratch/server-personal-assistant/spec.md)和[工单](.scratch/server-personal-assistant/issues/)。
 
 本地 `../pi` 用于只读参照官方 Pi 源码，不是个人助理的本地路径依赖。旧草案里的依赖版本不沿用。

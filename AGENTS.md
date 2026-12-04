@@ -2,7 +2,7 @@
 
 ## Current Product Baseline
 
-- The product is **Clio**, a self-hosted personal assistant. M1–M4 are live in production: conversation engine and tools, long-term memory and shared goals, unified web SPA with multi-account admin, per-account assistant persona with one-time onboarding, background scheduled jobs, device-token auth with an aggregated event stream, the Flutter Android client with its assistant panel (models, tasks, persona and raw memory editing), and full-duplex interruptible voice.
+- The product is **Clio**, a self-hosted personal assistant. M1–M4 are live in production: conversation engine and tools, long-term memory and shared goals, unified web SPA with multi-account admin, per-account assistant persona with one-time onboarding, background scheduled jobs, device-token auth with an aggregated event stream, account-level read-only GitHub repository access, the Flutter Android client with its assistant panel (models, tasks, persona and raw memory editing), and full-duplex interruptible voice.
 - `src/main-thread/` is the current server. It is built on the official published packages `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` (`1.6.0` in `package.json`).
 - `docs/adr/` (`0001–0039`) and `docs/GLOSSARY.md` are authoritative for requirements and terminology. `docs/private-vps-deployment.md` records deployment, backup and rollback procedure. `.scratch/` holds review drafts, not approved specs.
 - The Pi checkout (`../pi`) is a read-only reference. Never import from it, from a local checkout, or from an absolute path; use official published packages.
