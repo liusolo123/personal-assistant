@@ -18,6 +18,7 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { GitHubClient } from "../src/main-thread/github-client.ts";
 import type { ModelPolicyManager } from "../src/main-thread/model-policy.ts";
 import { openPiSession } from "../src/main-thread/pi-session.ts";
 import { ProactiveRunner } from "../src/main-thread/proactive-runner.ts";
@@ -53,7 +54,15 @@ test("GitHub tools appear only with a saved token and stay decoupled from web se
 	assert.equal((await phone.request("/api/client/v1/github", json({ token: primaryToken }, "PUT"))).status, 200);
 	await app.chat(phone, "不联网，帮我看看仓库");
 	const configured = app.lastCall();
-	for (const name of ["github_list_repos", "github_get_repo_status", "github_list_files", "github_read_file"]) {
+	for (const name of [
+		"github_list_repos",
+		"github_get_repo_status",
+		"github_list_files",
+		"github_read_file",
+		"github_search_code",
+		"github_get_recent_commits",
+		"github_get_commit_diff",
+	]) {
 		assert(configured.tools.includes(name), `missing ${name} in ${configured.tools.join(",")}`);
 	}
 	assert.match(configured.system, /GitHub 仓库中的代码/);
@@ -160,14 +169,89 @@ test("GitHub tools reject traversal, binaries, oversized output, and exhausted b
 	assert.match(bounded[3].text, /超出文件总行数/);
 	assert(!app.fake.contentRequests.some(({ path }) => path.includes("..")));
 
-	// The thirteenth call in one turn is rejected before any upstream request.
+	// The thirteenth call in one turn is rejected before any upstream request, across all seven tools.
 	app.fake.resetCounters();
-	await app.chat(phone, "一直列仓库", (messages) => {
-		if (toolResults(messages).length < 13) return fauxAssistantMessage(fauxToolCall("github_list_repos", {}));
+	const calls = [
+		() => fauxToolCall("github_list_repos", {}),
+		() => fauxToolCall("github_get_repo_status", { repo: "octo/hello" }),
+		() => fauxToolCall("github_list_files", { repo: "octo/hello" }),
+		() => fauxToolCall("github_read_file", { repo: "octo/hello", path: "src/a.ts" }),
+		() => fauxToolCall("github_search_code", { repo: "octo/hello", query: "needle" }),
+		() => fauxToolCall("github_get_recent_commits", { repo: "octo/hello", limit: 2 }),
+		() => fauxToolCall("github_get_commit_diff", { repo: "octo/hello", commit: tokenA }),
+	];
+	await app.chat(phone, "混合调用七个工具", (messages) => {
+		const results = toolResults(messages);
+		if (results.length < 13) return fauxAssistantMessage(calls[results.length % calls.length]());
 		return fauxAssistantMessage("预算结束");
 	});
-	assert.equal(app.fake.userRepoRequests, 12);
+	assert.equal(app.fake.userRepoRequests, 2);
 	assert.match(app.lastToolResults().at(-1)?.text ?? "", /12 次上限/);
+});
+
+test("GitHub code search stays inside the target repository and recent commits follow the turn pin", async (t) => {
+	const app = await startHarness(t);
+	const phone = await app.loginDevice("assistant", adminPass, "Xiaomi 13", "android");
+	assert.equal((await phone.request("/api/client/v1/github", json({ token: primaryToken }, "PUT"))).status, 200);
+	app.fake.resetCounters();
+
+	await app.chat(phone, "搜索并看历史", (messages) => {
+		const results = toolResults(messages);
+		if (results.length === 0)
+			return fauxAssistantMessage(fauxToolCall("github_search_code", { repo: "octo/hello", query: "needle" }));
+		if (results.length === 1)
+			return fauxAssistantMessage(fauxToolCall("github_get_recent_commits", { repo: "octo/hello", limit: 5 }));
+		return fauxAssistantMessage("搜索和历史完成");
+	});
+	assert.equal(app.fake.searchQueries.length, 1);
+	assert.equal(app.fake.searchQueries[0], "needle repo:octo/hello");
+	assert.equal(app.fake.searchAccepts[0], "application/vnd.github.text-match+json");
+	const searched = app.lastToolResults();
+	assert.match(searched[0].text, /默认分支代码索引/);
+	assert.match(searched[0].text, /src\/a\.ts/);
+	assert.match(searched[0].text, /needle = 1/);
+	assert.match(searched[1].text, new RegExp(`commit: ${tokenA.slice(0, 7)}`));
+	assert.equal(app.fake.commitRequests.at(-1)?.ref, tokenA);
+	assert.match(searched[1].text, /historical change/);
+
+	// Scope qualifiers in the model's query cannot widen the search beyond the target repository.
+	const searchesBefore = app.fake.searchQueries.length;
+	await app.chat(phone, "试图越界搜索", (messages) => {
+		if (toolResults(messages).length === 0)
+			return fauxAssistantMessage(
+				fauxToolCall("github_search_code", { repo: "octo/hello", query: "needle repo:other/repo" }),
+			);
+		return fauxAssistantMessage("已说明");
+	});
+	assert.equal(app.fake.searchQueries.length, searchesBefore);
+	assert.match(app.lastToolResults()[0].text, /不能包含 repo:/);
+});
+
+test("GitHub commit diff keeps total and per-file output bounded", async (t) => {
+	const app = await startHarness(t);
+	const phone = await app.loginDevice("assistant", adminPass, "Xiaomi 13", "android");
+	assert.equal((await phone.request("/api/client/v1/github", json({ token: primaryToken }, "PUT"))).status, 200);
+	app.fake.resetCounters();
+
+	await app.chat(phone, "看看两次提交的 diff", (messages) => {
+		const results = toolResults(messages);
+		if (results.length === 0)
+			return fauxAssistantMessage(fauxToolCall("github_get_commit_diff", { repo: "octo/hello", commit: tokenA }));
+		if (results.length === 1)
+			return fauxAssistantMessage(
+				fauxToolCall("github_get_commit_diff", { repo: "octo/hello", commit: "e".repeat(40) }),
+			);
+		return fauxAssistantMessage("diff 完成");
+	});
+	const [small, huge] = app.lastToolResults();
+	assert.match(small.text, /src\/a\.ts/);
+	assert.match(small.text, /\+export const b = 2/);
+	assert.match(small.text, /README\.md/);
+	assert.match(huge.text, /32 KB/);
+	assert.match(huge.text, /此文件 patch 已截断/);
+	assert.match(huge.text, /github_read_file/);
+	assert(Buffer.byteLength(huge.text) <= 32 * 1024, String(Buffer.byteLength(huge.text)));
+	assert.equal(app.fake.diffRequests.length, 2);
 });
 
 test("GitHub upstream failures return sanitized guidance without leaking the token", async (t) => {
@@ -192,6 +276,21 @@ test("GitHub upstream failures return sanitized guidance without leaking the tok
 		assert.match(text, expected, mode);
 		assert.doesNotMatch(text, new RegExp(primaryToken), mode);
 	}
+});
+
+test("GitHub requests time out after the hard deadline with a safe error", { timeout: 25_000 }, async (t) => {
+	const fake = await startFakeGitHub(t);
+	fake.setMode("timeout");
+	const client = new GitHubClient({ apiBaseUrl: fake.url });
+	const started = Date.now();
+	const result = await client.getRepository(primaryToken, "octo/hello");
+	assert.equal(result.ok, false);
+	if (!result.ok) {
+		assert.equal(result.error.code, "timeout");
+		assert.match(result.error.message, /超时/);
+		assert.doesNotMatch(result.error.message, new RegExp(primaryToken));
+	}
+	assert(Date.now() - started >= 14_000, String(Date.now() - started));
 });
 
 test("other accounts keep their own GitHub tool state", async (t) => {
@@ -414,7 +513,7 @@ function messageText(content: unknown): string {
 		.join("\n");
 }
 
-type FakeMode = "ok" | "unauthorized" | "forbidden" | "rate_limited" | "server";
+type FakeMode = "ok" | "unauthorized" | "forbidden" | "rate_limited" | "server" | "timeout";
 type FakeFile = { text: string } | { bytes: Buffer };
 
 async function startFakeGitHub(t: TestContext) {
@@ -424,6 +523,9 @@ async function startFakeGitHub(t: TestContext) {
 	let userRepoRequests = 0;
 	const commitRequests: { ref: string }[] = [];
 	const contentRequests: { repo: string; path: string; ref: string }[] = [];
+	const searchQueries: string[] = [];
+	const searchAccepts: string[] = [];
+	const diffRequests: string[] = [];
 	const server = createServer((request, response) => {
 		const url = new URL(request.url ?? "", "http://localhost");
 		const token = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1];
@@ -435,6 +537,7 @@ async function startFakeGitHub(t: TestContext) {
 		if (mode === "rate_limited")
 			return respond(response, 429, { message: "rate limited" }, { "x-ratelimit-remaining": "0" });
 		if (mode === "server") return respond(response, 503, { message: "unavailable" });
+		if (mode === "timeout") return;
 
 		if (request.method === "GET" && url.pathname === "/user/repos") {
 			userRepoRequests++;
@@ -453,6 +556,30 @@ async function startFakeGitHub(t: TestContext) {
 			);
 			return;
 		}
+		if (request.method === "GET" && url.pathname === "/search/code") {
+			const query = url.searchParams.get("q") ?? "";
+			searchQueries.push(query);
+			searchAccepts.push(request.headers.accept ?? "");
+			respond(response, 200, {
+				total_count: 2,
+				incomplete_results: false,
+				items: [
+					{
+						name: "a.ts",
+						path: "src/a.ts",
+						sha: "f".repeat(40),
+						text_matches: [{ fragment: "export const needle = 1;\nexport const other = 2;" }],
+					},
+					{
+						name: "README.md",
+						path: "README.md",
+						sha: "e".repeat(40),
+						text_matches: [{ fragment: "needle in docs" }],
+					},
+				],
+			});
+			return;
+		}
 		const match = /^\/repos\/([^/]+)\/([^/]+)(?:\/(commits|contents)(?:\/(.*))?)?$/.exec(url.pathname);
 		if (!match) return respond(response, 404, { message: "Not Found" });
 		const repo = `${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`;
@@ -465,18 +592,40 @@ async function startFakeGitHub(t: TestContext) {
 			});
 			return;
 		}
+		if (resource === "commits" && match[4]) {
+			const requested = decodeURIComponent(match[4]);
+			diffRequests.push(requested);
+			const sha = /^[0-9a-f]{40}$/.test(requested) ? requested : tokenA;
+			respond(response, 200, {
+				sha,
+				commit: {
+					message: "diff for tests",
+					author: { date: "2026-12-02T09:00:00Z" },
+				},
+				files: requested.startsWith("e".repeat(7)) ? hugeDiffFiles() : smallDiffFiles(),
+			});
+			return;
+		}
 		if (resource === "commits") {
 			const ref = url.searchParams.get("sha") ?? "main";
+			const requestedLimit = Math.max(1, Number(url.searchParams.get("per_page") ?? "1"));
 			commitRequests.push({ ref });
-			respond(response, 200, [
-				{
-					sha: head,
+			const history = [
+				{ sha: head, message: `head ${head.slice(0, 7)}`, date: "2026-12-02T09:00:00Z" },
+				{ sha: historical, message: "historical change", date: "2026-12-01T09:00:00Z" },
+				{ sha: "d".repeat(40), message: "older change", date: "2026-11-30T09:00:00Z" },
+			];
+			respond(
+				response,
+				200,
+				history.slice(0, requestedLimit).map((entry) => ({
+					sha: entry.sha,
 					commit: {
-						message: `head ${head.slice(0, 7)}`,
-						author: { date: "2026-12-02T09:00:00Z" },
+						message: entry.message,
+						author: { name: "Octo Dev", date: entry.date },
 					},
-				},
-			]);
+				})),
+			);
 			return;
 		}
 		const path = match[4] ? decodeURIComponent(match[4]) : "";
@@ -510,6 +659,9 @@ async function startFakeGitHub(t: TestContext) {
 		url: `http://127.0.0.1:${port}`,
 		commitRequests,
 		contentRequests,
+		searchQueries,
+		searchAccepts,
+		diffRequests,
 		get userRepoRequests() {
 			return userRepoRequests;
 		},
@@ -526,6 +678,9 @@ async function startFakeGitHub(t: TestContext) {
 			userRepoRequests = 0;
 			commitRequests.length = 0;
 			contentRequests.length = 0;
+			searchQueries.length = 0;
+			searchAccepts.length = 0;
+			diffRequests.length = 0;
 		},
 	};
 }
@@ -571,6 +726,48 @@ function fakeFile(repo: string, path: string): FakeFile | undefined {
 	}
 	if (repo === "public/repo" && path === "README.md") return { text: "# Public\n" };
 	return;
+}
+
+function smallDiffFiles() {
+	return [
+		{
+			filename: "src/a.ts",
+			status: "modified",
+			additions: 2,
+			deletions: 1,
+			changes: 3,
+			patch: "@@ -1,2 +1,3 @@\n-export const a = 0;\n+export const a = 1;\n+export const b = 2;",
+		},
+		{
+			filename: "README.md",
+			status: "added",
+			additions: 1,
+			deletions: 0,
+			changes: 1,
+			patch: "@@ -0,0 +1 @@\n+docs",
+		},
+	];
+}
+
+function hugeDiffFiles() {
+	return [
+		{
+			filename: "src/huge-0.ts",
+			status: "modified",
+			additions: 1,
+			deletions: 1,
+			changes: 2,
+			patch: `@@ -1 +1 @@\n-${"a".repeat(200)}\n+${"b".repeat(20_000)}`,
+		},
+		...Array.from({ length: 7 }, (_, index) => ({
+			filename: `src/huge-${index + 1}.ts`,
+			status: "modified" as const,
+			additions: 1,
+			deletions: 1,
+			changes: 2,
+			patch: `@@ -1 +1 @@\n-${"old".repeat(100)}\n+${"new".repeat(700)}`,
+		})),
+	];
 }
 
 function respond(response: ServerResponse, status: number, body: object, headers: Record<string, string> = {}): void {

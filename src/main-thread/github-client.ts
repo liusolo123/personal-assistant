@@ -15,6 +15,28 @@ export type GitHubEntry = { name: string; path: string; type: GitHubEntryType; s
 
 export type GitHubFile = { path: string; size: number; text: string };
 
+export type GitHubCodeMatch = { path: string; fragments: string[] };
+export type GitHubCodeSearch = { totalCount: number; incomplete: boolean; matches: GitHubCodeMatch[] };
+
+export type GitHubCommitSummary = { sha: string; message: string; author: string; committedAt: number | null };
+
+export type GitHubDiffFile = {
+	path: string;
+	status: string;
+	additions: number;
+	deletions: number;
+	changes: number;
+	patch: string | null;
+};
+
+export type GitHubCommitDiff = {
+	sha: string;
+	message: string;
+	author: string;
+	committedAt: number | null;
+	files: GitHubDiffFile[];
+};
+
 export type GitHubErrorCode =
 	| "invalid_token"
 	| "forbidden"
@@ -42,8 +64,9 @@ type RawResponse = { ok: true; body: unknown; tokenExpiresAt: number | null } | 
 
 const requestTimeoutMs = 15_000;
 const repositoryLimit = 100;
-const bodyLimit = 2 * 1024 * 1024;
+const bodyLimit = 8 * 1024 * 1024;
 const fileLimit = 1_000_000;
+const searchLimit = 50;
 const defaultBaseUrl = "https://api.github.com";
 
 export class GitHubClient {
@@ -187,14 +210,134 @@ export class GitHubClient {
 		};
 	}
 
-	async #get(token: string, path: string, signal?: AbortSignal): Promise<RawResponse> {
+	async searchCode(
+		token: string,
+		fullName: string,
+		query: string,
+		signal?: AbortSignal,
+	): Promise<GitHubResult<GitHubCodeSearch>> {
+		const path = `/search/code?q=${encodeURIComponent(`${query} repo:${fullName}`)}&per_page=${searchLimit}`;
+		const response = await this.#get(token, path, signal, "application/vnd.github.text-match+json");
+		if (!response.ok) return response;
+		const body = response.body;
+		if (!isRecord(body) || !Array.isArray(body.items)) return { ok: false, error: invalidResponse() };
+		const matches: GitHubCodeMatch[] = [];
+		for (const item of body.items) {
+			if (!isRecord(item)) continue;
+			const filePath = typeof item.path === "string" ? item.path.trim() : "";
+			if (!filePath || filePath.length > 1024 || /[\p{Cc}\p{Cs}]/u.test(filePath)) continue;
+			const fragments: string[] = [];
+			if (Array.isArray(item.text_matches)) {
+				for (const match of item.text_matches) {
+					if (!isRecord(match) || typeof match.fragment !== "string") continue;
+					const fragment = match.fragment.trim().slice(0, 400).toWellFormed();
+					if (fragment) fragments.push(fragment);
+					if (fragments.length === 3) break;
+				}
+			}
+			matches.push({ path: filePath, fragments });
+			if (matches.length === searchLimit) break;
+		}
+		return {
+			ok: true,
+			value: {
+				totalCount: typeof body.total_count === "number" ? body.total_count : matches.length,
+				incomplete: body.incomplete_results === true,
+				matches,
+			},
+			tokenExpiresAt: response.tokenExpiresAt,
+		};
+	}
+
+	async listCommits(
+		token: string,
+		fullName: string,
+		ref: string,
+		limit: number,
+		signal?: AbortSignal,
+	): Promise<GitHubResult<GitHubCommitSummary[]>> {
+		const path = `/repos/${repositoryPath(fullName)}/commits?sha=${encodeURIComponent(ref)}&per_page=${limit}`;
+		const response = await this.#get(token, path, signal);
+		if (!response.ok) return response;
+		if (!Array.isArray(response.body)) return { ok: false, error: invalidResponse() };
+		const commits: GitHubCommitSummary[] = [];
+		for (const entry of response.body) {
+			if (!isRecord(entry)) continue;
+			const sha = typeof entry.sha === "string" && /^[0-9a-f]{40}$/.test(entry.sha) ? entry.sha : "";
+			if (!sha) continue;
+			const commit = isRecord(entry.commit) ? entry.commit : {};
+			const author = isRecord(commit.author) ? commit.author : {};
+			const committedAt = typeof author.date === "string" ? Date.parse(author.date) : Number.NaN;
+			commits.push({
+				sha,
+				message: firstLine(commit.message, 200),
+				author: typeof author.name === "string" ? author.name.trim().slice(0, 120).toWellFormed() : "",
+				committedAt: Number.isFinite(committedAt) ? committedAt : null,
+			});
+			if (commits.length === limit) break;
+		}
+		return { ok: true, value: commits, tokenExpiresAt: response.tokenExpiresAt };
+	}
+
+	async getCommitDiff(
+		token: string,
+		fullName: string,
+		commit: string,
+		signal?: AbortSignal,
+	): Promise<GitHubResult<GitHubCommitDiff>> {
+		const path = `/repos/${repositoryPath(fullName)}/commits/${encodeURIComponent(commit)}`;
+		const response = await this.#get(token, path, signal);
+		if (!response.ok) return response;
+		const body = response.body;
+		if (!isRecord(body)) return { ok: false, error: invalidResponse() };
+		const sha = typeof body.sha === "string" && /^[0-9a-f]{40}$/.test(body.sha) ? body.sha : "";
+		if (!sha) return { ok: false, error: invalidResponse() };
+		const commitBody = isRecord(body.commit) ? body.commit : {};
+		const author = isRecord(commitBody.author) ? commitBody.author : {};
+		const committedAt = typeof author.date === "string" ? Date.parse(author.date) : Number.NaN;
+		const files: GitHubDiffFile[] = [];
+		if (Array.isArray(body.files)) {
+			for (const entry of body.files) {
+				if (!isRecord(entry)) continue;
+				const filePath = typeof entry.filename === "string" ? entry.filename.trim() : "";
+				if (!filePath || filePath.length > 1024 || /[\p{Cc}\p{Cs}]/u.test(filePath)) continue;
+				files.push({
+					path: filePath,
+					status: typeof entry.status === "string" ? entry.status.slice(0, 40) : "modified",
+					additions: count(entry.additions),
+					deletions: count(entry.deletions),
+					changes: count(entry.changes),
+					patch: typeof entry.patch === "string" ? entry.patch : null,
+				});
+				if (files.length === 300) break;
+			}
+		}
+		return {
+			ok: true,
+			value: {
+				sha,
+				message: firstLine(commitBody.message, 300),
+				author: typeof author.name === "string" ? author.name.trim().slice(0, 120).toWellFormed() : "",
+				committedAt: Number.isFinite(committedAt) ? committedAt : null,
+				files,
+			},
+			tokenExpiresAt: response.tokenExpiresAt,
+		};
+	}
+
+	async #get(
+		token: string,
+		path: string,
+		signal?: AbortSignal,
+		accept = "application/vnd.github+json",
+	): Promise<RawResponse> {
 		const timeout = AbortSignal.timeout(requestTimeoutMs);
 		const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
 		let response: Response;
 		try {
 			response = await fetch(`${this.#baseUrl}${path}`, {
 				headers: {
-					accept: "application/vnd.github+json",
+					accept,
 					authorization: `Bearer ${token}`,
 					"x-github-api-version": "2022-11-28",
 					"user-agent": "clio-personal-assistant",
@@ -349,4 +492,13 @@ function parseExpiration(value: string | null): number | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function firstLine(value: unknown, limit: number): string {
+	if (typeof value !== "string") return "";
+	return value.split("\n", 1)[0].trim().slice(0, limit).toWellFormed();
+}
+
+function count(value: unknown): number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
 }
